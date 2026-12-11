@@ -1,0 +1,16 @@
+*.exe
+*.o
+music_playlist_manager
+playlist_service
+__pycache__/
+.pytest_cache/
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+credentials.local.*
+secrets/

@@ -1,0 +1,85 @@
+Representative session output (the menu is shown once; it is redrawn between operations).
+
+============================================================
+  MUSIC PLAYLIST MANAGER
+============================================================
+  1. Add Song
+  2. Display Playlist
+  3. Play Song
+  4. Play Next Song
+  5. Search Song
+  6. Delete Song
+  7. Update Song
+  8. Display Playlist in Reverse
+  9. Playlist Statistics
+ 10. Clear Playlist
+ 11. Exit
+------------------------------------------------------------
+Enter your choice: 1
+
+============================================================
+  ADD A SONG
+============================================================
+Song name: Blinding Lights
+Artist name: The Weeknd
+Album name: After Hours
+Duration in seconds (1 or more): 200
+Song added successfully with ID 1.
+
+Enter your choice: 1
+
+============================================================
+  ADD A SONG
+============================================================
+Song name: Save Your Tears
+Artist name: The Weeknd
+Album name: After Hours
+Duration in seconds (1 or more): 215
+Song added successfully with ID 2.
+
+Enter your choice: 2
+
+============================================================
+  YOUR PLAYLIST
+============================================================
+  ID: 1 | Song: Blinding Lights | Artist: The Weeknd | Album: After Hours | Duration: 03:20
+  ID: 2 | Song: Save Your Tears | Artist: The Weeknd | Album: After Hours | Duration: 03:35
+------------------------------------------------------------
+Total songs: 2
+
+Enter your choice: 3
+
+============================================================
+  PLAY A SONG
+============================================================
+Enter the song ID to play: 1
+Now playing:
+  ID: 1 | Song: Blinding Lights | Artist: The Weeknd | Album: After Hours | Duration: 03:20
+
+Enter your choice: 4
+
+============================================================
+  PLAY NEXT SONG
+============================================================
+Now playing:
+  ID: 2 | Song: Save Your Tears | Artist: The Weeknd | Album: After Hours | Duration: 03:35
+
+Enter your choice: 8
+
+============================================================
+  PLAYLIST IN REVERSE
+============================================================
+  ID: 2 | Song: Save Your Tears | Artist: The Weeknd | Album: After Hours | Duration: 03:35
+  ID: 1 | Song: Blinding Lights | Artist: The Weeknd | Album: After Hours | Duration: 03:20
+
+Enter your choice: 9
+
+============================================================
+  PLAYLIST STATISTICS
+============================================================
+Total songs: 2
+Total playlist duration: 06:55
+Currently playing: Save Your Tears - The Weeknd (ID 2)
+
+Enter your choice: 11
+Playlist memory released. Goodbye!

@@ -1,3 +1,8 @@
+import queue
+import subprocess
+import sys
+import threading
+import time
 import unittest
 from urllib.parse import urlsplit
 
@@ -111,6 +116,50 @@ class PlaylistWebTests(unittest.TestCase):
 
         unknown_action = self.post_action("shuffle")
         self.assertEqual(unknown_action.status_code, 400)
+
+    def test_unresponsive_c_service_times_out_with_json_error(self):
+        service = CPlaylistService.__new__(CPlaylistService)
+        service.lock = threading.Lock()
+        service.response_timeout_seconds = 0.1
+        service.response_lines = queue.Queue()
+        service.process = subprocess.Popen(
+            [
+                sys.executable,
+                "-u",
+                "-c",
+                "import sys, time; sys.stdin.readline(); time.sleep(30)",
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            bufsize=1,
+        )
+        service.response_reader = threading.Thread(target=service._read_responses, daemon=True)
+        service.response_reader.start()
+        self.addCleanup(service.close)
+
+        started = time.monotonic()
+        response = create_app(service).test_client().get("/api/state")
+
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertEqual(response.status_code, 503)
+        self.assertFalse(response.json["ok"])
+        self.assertIn("timed out", response.json["message"])
+
+    def test_api_http_errors_return_json(self):
+        wrong_method = self.client.get("/api/action")
+        self.assertEqual(wrong_method.status_code, 405)
+        self.assertEqual(wrong_method.json["ok"], False)
+        self.assertEqual(set(wrong_method.headers["Allow"].split(", ")), {"OPTIONS", "POST"})
+
+        oversized_request = self.client.post(
+            "/api/action",
+            data=b"x" * (16 * 1024 + 1),
+            content_type="application/json",
+        )
+        self.assertEqual(oversized_request.status_code, 413)
+        self.assertFalse(oversized_request.json["ok"])
 
     def test_utf8_song_details_round_trip(self):
         created = self.add_song("夜に駆ける", artist="YOASOBI", album="THE BOOK", duration=261)

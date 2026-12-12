@@ -1,6 +1,7 @@
 import atexit
 import json
 import os
+import queue
 import shutil
 import subprocess
 import threading
@@ -9,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from flask import Flask, jsonify, render_template, request
+from werkzeug.exceptions import HTTPException
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -44,13 +46,15 @@ SUPPORTED_LICENSE_URLS = {
 class CPlaylistService:
     """Owns one persistent C process and serializes its JSON-lines requests."""
 
-    def __init__(self, project_root=PROJECT_ROOT):
+    def __init__(self, project_root=PROJECT_ROOT, response_timeout_seconds=5):
         self.project_root = Path(project_root)
         self.source = self.project_root / "main.c"
         suffix = ".exe" if os.name == "nt" else ""
         self.binary = self.project_root / f"playlist_service{suffix}"
         self.lock = threading.Lock()
         self.process = None
+        self.response_timeout_seconds = response_timeout_seconds
+        self.response_lines = queue.Queue()
         self._build_service()
         self._start_service()
 
@@ -97,13 +101,38 @@ class CPlaylistService:
                 cwd=self.project_root,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stderr=None,
                 text=True,
                 encoding="utf-8",
                 bufsize=1,
             )
         except OSError as error:
             raise RuntimeError(f"Unable to start the C playlist service: {error}") from error
+        self.response_reader = threading.Thread(target=self._read_responses, daemon=True)
+        self.response_reader.start()
+
+    def _read_responses(self):
+        process = self.process
+        if process is None or process.stdout is None:
+            return
+        try:
+            for response_line in process.stdout:
+                self.response_lines.put(response_line)
+        except (OSError, UnicodeError, ValueError) as error:
+            self.response_lines.put(error)
+        finally:
+            self.response_lines.put(None)
+
+    def _stop_process(self, timeout_seconds=1):
+        process = self.process
+        if process is None or process.poll() is not None:
+            return
+        process.terminate()
+        try:
+            process.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=timeout_seconds)
 
     def _process_error(self):
         if self.process is None:
@@ -111,9 +140,7 @@ class CPlaylistService:
         return_code = self.process.poll()
         if return_code is None:
             return "The C playlist service did not return a response."
-        details = self.process.stderr.read().strip() if self.process.stderr else ""
-        suffix = f" Details: {details}" if details else ""
-        return f"The C playlist service exited with code {return_code}.{suffix}"
+        return f"The C playlist service exited with code {return_code}."
 
     def request(self, payload):
         encoded_request = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -123,11 +150,21 @@ class CPlaylistService:
             try:
                 self.process.stdin.write(encoded_request + "\n")
                 self.process.stdin.flush()
-                response_line = self.process.stdout.readline()
             except (OSError, UnicodeError) as error:
                 raise RuntimeError(f"Communication with the C playlist service failed: {error}") from error
 
-            if not response_line:
+            try:
+                response_line = self.response_lines.get(timeout=self.response_timeout_seconds)
+            except queue.Empty as error:
+                self._stop_process()
+                raise RuntimeError(
+                    f"The C playlist service timed out after "
+                    f"{self.response_timeout_seconds:g} seconds."
+                ) from error
+
+            if isinstance(response_line, Exception):
+                raise RuntimeError(f"Reading from the C playlist service failed: {response_line}") from response_line
+            if response_line is None:
                 raise RuntimeError(self._process_error())
             try:
                 response = json.loads(response_line)
@@ -138,25 +175,22 @@ class CPlaylistService:
             return response
 
     def close(self):
-        process = self.process
-        if process is None:
-            return
-        if process.poll() is None:
+        with self.lock:
+            process = self.process
+            if process is None:
+                return
             try:
                 process.stdin.close()
-                process.wait(timeout=3)
-            except (OSError, subprocess.TimeoutExpired):
-                process.terminate()
+            except OSError:
+                self._stop_process(timeout_seconds=3)
+            if process.poll() is None:
                 try:
                     process.wait(timeout=3)
                 except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
-        if process.stdout:
-            process.stdout.close()
-        if process.stderr:
-            process.stderr.close()
-        self.process = None
+                    self._stop_process(timeout_seconds=3)
+            if process.stdout:
+                process.stdout.close()
+            self.process = None
 
 
 def _validated_text(payload, field):
@@ -281,6 +315,15 @@ def _load_music_library():
 def create_app(playlist_service=None):
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 16 * 1024
+
+    @app.errorhandler(HTTPException)
+    def handle_http_error(error):
+        if request.path.startswith("/api/"):
+            response = error.get_response()
+            response.data = json.dumps({"ok": False, "message": error.description})
+            response.content_type = "application/json"
+            return response
+        return error
 
     if playlist_service is None:
         playlist_service = CPlaylistService()

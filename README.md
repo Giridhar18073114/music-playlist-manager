@@ -71,7 +71,7 @@ main.c --json (persistent process)
 Singly linked list + stack
 ```
 
-Flask forwards add, remove, search, play, next, previous, reverse, statistics, and clear requests to C. C remains the source of truth for playlist IDs, nodes, current-song position, and operations. Browser metadata is matched to C playlist entries by title, artist, and album; JavaScript does not implement a replacement playlist data structure.
+Flask forwards add, remove, search, play, next, previous, reverse, statistics, and clear requests to C. C remains the source of truth for playlist IDs, nodes, current-song position, and operations. C responses have a five-second timeout; a stalled service is stopped and reported as a JSON 503 instead of leaving an API request blocked. Browser API calls also time out after ten seconds and show a readable error. Browser metadata is matched to C playlist entries by title, artist, and album; JavaScript does not implement a replacement playlist data structure.
 
 The library is static JSON, so the app makes no runtime API requests to Internet Archive, Jamendo, or Commons for metadata. Flask validates the catalog at load time; the browser requests playable audio directly from the `upload.wikimedia.org` host. A source outage does not prevent the catalog page from loading.
 
@@ -103,7 +103,7 @@ pip install -r requirements.txt && gcc -std=c99 -O2 -Wall -Wextra -Wpedantic -Wc
 gunicorn --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 30 app:app
 ```
 
-Keep one Gunicorn worker and one instance: playlist state lives in one C process's memory and is not persistent across restarts or deployments. Render supplies `PORT`; no API credentials or other application secrets are needed. A push to the connected branch triggers deployment if auto-deploy is enabled.
+The start command must include both the bind address/Render `$PORT` and the WSGI target `app:app`; `gunicorn --bind 0.0` is incomplete. Keep one Gunicorn worker and one instance: playlist state lives in one C process's memory and is not persistent across restarts or deployments. Render supplies `PORT`; no API credentials or other application secrets are needed. A push to the connected branch triggers deployment if auto-deploy is enabled.
 
 ## Commit and push (PowerShell)
 

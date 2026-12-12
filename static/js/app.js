@@ -18,6 +18,31 @@
   const byId = (id) => document.getElementById(id);
   const songById = (id) => playlistState.songs.find((song) => song.id === Number(id));
 
+  async function fetchJSON(url, options = {}) {
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 10000);
+    try {
+      const response = await fetch(url, { ...options, signal: controller.signal });
+      let data;
+      try {
+        data = await response.json();
+      } catch {
+        throw new Error(`The server returned an invalid response (HTTP ${response.status}).`);
+      }
+      return { response, data };
+    } catch (error) {
+      if (error.name === "AbortError") {
+        throw new Error("The server did not respond in time. Please try again.");
+      }
+      if (error instanceof TypeError) {
+        throw new Error("Unable to reach the server. Check your connection and try again.");
+      }
+      throw error;
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
+  }
+
   function formatDuration(seconds) {
     const total = Math.max(0, Number(seconds) || 0);
     const hours = Math.floor(total / 3600);
@@ -52,8 +77,7 @@
   }
 
   async function getState() {
-    const response = await fetch("/api/state");
-    const data = await response.json();
+    const { response, data } = await fetchJSON("/api/state");
     if (!response.ok || !data.ok) {
       throw new Error(data.message || "Unable to load your playlist.");
     }
@@ -62,8 +86,7 @@
   }
 
   async function getLibrary() {
-    const response = await fetch("/api/library");
-    const data = await response.json();
+    const { response, data } = await fetchJSON("/api/library");
     if (!response.ok || !data.ok || !Array.isArray(data.songs)) {
       throw new Error(data.message || "Unable to load the music library.");
     }
@@ -77,12 +100,11 @@
   }
 
   async function sendAction(action, values = {}) {
-    const response = await fetch("/api/action", {
+    const { response, data } = await fetchJSON("/api/action", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action, ...values }),
     });
-    const data = await response.json();
     if (Array.isArray(data.songs)) {
       applyState(data);
     }

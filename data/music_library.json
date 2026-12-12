@@ -1,7 +1,7 @@
 {
   "provider": "Wikimedia Commons",
   "verified_on": "2026-12-12",
-  "notes": "Only entries with an explicit open license and direct audio playback confirmed in the browser are marked available. Unavailable entries include seven Kannada commercial recordings and Blinding Lights, for which no free audio license was verified, plus two Commons recordings whose audio playback could not be confirmed.",
+  "notes": "Two Commons recordings were streamed successfully in Chromium. Twelve other licensed Commons files returned HTTP 429 during direct checks; their file pages and licenses still exist, so they are retained but disabled until playback can be re-verified. HTTP 429 is recorded as rate limiting, not a dead file. The two other licensed Commons recordings remain unverified, and eight commercial catalog entries have no verified free audio license.",
   "songs": [
     {
       "id": "montana-state-song",
@@ -19,7 +19,8 @@
       "attribution_info": "Mansent. The recording is dedicated to the public domain under CC0 1.0.",
       "source_page_url": "https://commons.wikimedia.org/wiki/File:State_Song_of_Montana.ogg",
       "availability": "unavailable",
-      "availability_note": "The tested browser could not load this audio file. Playback is disabled pending re-verification."
+      "availability_note": "The tested browser could not load this audio file. Playback is disabled pending re-verification.",
+      "audio_verification": "playback_unverified"
     },
     {
       "id": "be-thankful-song",
@@ -34,10 +35,11 @@
       "source_platform": "Wikimedia Commons",
       "license_type": "CC BY 3.0",
       "license_url": "https://creativecommons.org/licenses/by/3.0/",
-      "attribution_info": "Grant Raymond Barrett, composer and performer.",
+      "attribution_info": "Commons Artist credit: Grantyny; file-page source credit: holidaysongsandstories.com. The catalog identifies Grant Raymond Barrett as composer and performer.",
       "source_page_url": "https://commons.wikimedia.org/wiki/File:Be_Thankful_Song.ogg",
       "availability": "available",
-      "availability_note": ""
+      "availability_note": "",
+      "audio_verification": "playback_verified"
     },
     {
       "id": "boykisser-song",
@@ -54,8 +56,9 @@
       "license_url": "https://creativecommons.org/licenses/by/3.0/",
       "attribution_info": "Studi01. Wikimedia Commons records a license review confirming the YouTube source's CC BY 3.0 status.",
       "source_page_url": "https://commons.wikimedia.org/wiki/File:Boykisser_song.wav",
-      "availability": "available",
-      "availability_note": ""
+      "availability": "unavailable",
+      "availability_note": "Wikimedia Commons returned HTTP 429 during verification. The file page, CC BY 3.0 license, WAV format, and direct URL are present; playback is disabled until a retry confirms access.",
+      "audio_verification": "rate_limited"
     },
     {
       "id": "scarborough-fair",
@@ -72,8 +75,9 @@
       "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
       "attribution_info": "Traditional song performed by Makemi; the file page also lists GFDL 1.2 or later.",
       "source_page_url": "https://commons.wikimedia.org/wiki/File:Scarborough_Fair.ogg",
-      "availability": "available",
-      "availability_note": ""
+      "availability": "unavailable",
+      "availability_note": "Wikimedia Commons returned HTTP 429 during verification. The file page, CC BY-SA 3.0 license, Ogg format, and direct URL are present; playback is disabled until a retry confirms access.",
+      "audio_verification": "rate_limited"
     },
     {
       "id": "old-nassau",
@@ -90,8 +94,9 @@
       "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
       "attribution_info": "Recorded by the Free Culture Chorus; Wikimedia Commons uploader Rmweylandt.",
       "source_page_url": "https://commons.wikimedia.org/wiki/File:Old_Nassau.ogg",
-      "availability": "available",
-      "availability_note": ""
+      "availability": "unavailable",
+      "availability_note": "Wikimedia Commons returned HTTP 429 during verification. The file page, CC BY-SA 3.0 license, Ogg format, and direct URL are present; playback is disabled until a retry confirms access.",
+      "audio_verification": "rate_limited"
     },
     {
       "id": "turkey-in-the-straw",
@@ -106,10 +111,11 @@
       "source_platform": "Wikimedia Commons",
       "license_type": "CC BY 3.0",
       "license_url": "https://creativecommons.org/licenses/by/3.0/",
-      "attribution_info": "Arranged and recorded by Grant Raymond Barrett; the traditional composition is credited in the file description.",
+      "attribution_info": "Commons Artist credit: Grantyny; file-page source credit: holidaysongsandstories.com. The catalog credits Grant Raymond Barrett for the arrangement and recording of the traditional composition.",
       "source_page_url": "https://commons.wikimedia.org/wiki/File:Turkey_In_The_Straw.ogg",
-      "availability": "available",
-      "availability_note": ""
+      "availability": "unavailable",
+      "availability_note": "Wikimedia Commons returned HTTP 429 during verification. The file page, CC BY 3.0 license, Ogg format, and direct URL are present; playback is disabled until a retry confirms access.",
+      "audio_verification": "rate_limited"
     },
     {
       "id": "dont-you-know",
@@ -127,7 +133,8 @@
       "attribution_info": "Original song by John Hoopie; the Commons file page identifies the source recording and CC BY 3.0 license.",
       "source_page_url": "https://commons.wikimedia.org/wiki/File:John_Hoopie_-_Don%27t_You_Know.ogg",
       "availability": "unavailable",
-      "availability_note": "The tested browser loaded metadata but did not start audio playback. Playback is disabled pending re-verification."
+      "availability_note": "The tested browser loaded metadata but did not start audio playback. Playback is disabled pending re-verification.",
+      "audio_verification": "playback_unverified"
     },
     {
       "id": "blinding-lights",
@@ -145,7 +152,8 @@
       "attribution_info": "Commercial recording metadata retained for continuity; no free direct-audio license was verified.",
       "source_page_url": null,
       "availability": "unavailable",
-      "availability_note": "No verified free direct-audio source. Playback is disabled."
+      "availability_note": "No verified free direct-audio source. Playback is disabled.",
+      "audio_verification": "no_licensed_source"
     },
     {
       "id": "binbataye",
@@ -160,10 +168,11 @@
       "source_platform": "Wikimedia Commons",
       "license_type": "CC BY-SA 3.0",
       "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
-      "attribution_info": "Hindi indie pop song by Gadadharadas from Northeast India.",
+      "attribution_info": "Gadadharadas. Commons credits the source video File:Binbataye Hindi pop video.webm.",
       "source_page_url": "https://commons.wikimedia.org/wiki/File:Binbataye_Hindi_pop.oga",
       "availability": "available",
-      "availability_note": ""
+      "availability_note": "",
+      "audio_verification": "playback_verified"
     },
     {
       "id": "ektara-hindi",
@@ -180,8 +189,9 @@
       "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
       "attribution_info": "Original short song composed for the Ektara Hindi Wikipedia awareness advertisement; Wikimedia Foundation.",
       "source_page_url": "https://commons.wikimedia.org/wiki/File:Ektara_Hindi_Wikipedia_ad_vocal_track.wav",
-      "availability": "available",
-      "availability_note": ""
+      "availability": "unavailable",
+      "availability_note": "Wikimedia Commons returned HTTP 429 during verification. The file page, CC BY-SA 4.0 license, WAV format, and direct URL are present; playback is disabled until a retry confirms access.",
+      "audio_verification": "rate_limited"
     },
     {
       "id": "aa-gai-satyagraha",
@@ -198,8 +208,9 @@
       "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
       "attribution_info": "Ekta Kala Manch, cultural branch of Ekta Parishad. Commons records VRT permission ticket 2010090510001865.",
       "source_page_url": "https://commons.wikimedia.org/wiki/File:Aa_Gai_Satyagraha.ogg",
-      "availability": "available",
-      "availability_note": ""
+      "availability": "unavailable",
+      "availability_note": "Wikimedia Commons returned HTTP 429 during verification. The file page, CC BY-SA 3.0 license, Ogg format, and direct URL are present; playback is disabled until a retry confirms access.",
+      "audio_verification": "rate_limited"
     },
     {
       "id": "chalo-bhaiya-ekta-banaake",
@@ -216,8 +227,9 @@
       "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
       "attribution_info": "Ekta Kala Manch, cultural branch of Ekta Parishad. Commons records VRT permission ticket 2010090510001865.",
       "source_page_url": "https://commons.wikimedia.org/wiki/File:Chalo_Bhaiya_Ekta_Banaake.ogg",
-      "availability": "available",
-      "availability_note": ""
+      "availability": "unavailable",
+      "availability_note": "Wikimedia Commons returned HTTP 429 during verification. The file page, CC BY-SA 3.0 license, Ogg format, and direct URL are present; playback is disabled until a retry confirms access.",
+      "audio_verification": "rate_limited"
     },
     {
       "id": "dilli-mein-ude-re",
@@ -234,8 +246,9 @@
       "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
       "attribution_info": "Ekta Kala Manch, cultural branch of Ekta Parishad. Commons records VRT permission ticket 2010090510001865.",
       "source_page_url": "https://commons.wikimedia.org/wiki/File:Dilli_Mein_Ude_Re.ogg",
-      "availability": "available",
-      "availability_note": ""
+      "availability": "unavailable",
+      "availability_note": "Wikimedia Commons returned HTTP 429 during verification. The file page, CC BY-SA 3.0 license, Ogg format, and direct URL are present; playback is disabled until a retry confirms access.",
+      "audio_verification": "rate_limited"
     },
     {
       "id": "humein-cheenane-hai",
@@ -252,8 +265,9 @@
       "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
       "attribution_info": "Ekta Kala Manch, cultural branch of Ekta Parishad. Commons records VRT permission ticket 2010090510001865.",
       "source_page_url": "https://commons.wikimedia.org/wiki/File:Humein_Cheenane_Hai.ogg",
-      "availability": "available",
-      "availability_note": ""
+      "availability": "unavailable",
+      "availability_note": "Wikimedia Commons returned HTTP 429 during verification. The file page, CC BY-SA 3.0 license, Ogg format, and direct URL are present; playback is disabled until a retry confirms access.",
+      "audio_verification": "rate_limited"
     },
     {
       "id": "jan-satyagraha-hamara",
@@ -270,8 +284,9 @@
       "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
       "attribution_info": "Ekta Kala Manch, cultural branch of Ekta Parishad. Commons records VRT permission ticket 2010090510001865.",
       "source_page_url": "https://commons.wikimedia.org/wiki/File:Jan_Satyagraha_Hamara.ogg",
-      "availability": "available",
-      "availability_note": ""
+      "availability": "unavailable",
+      "availability_note": "Wikimedia Commons returned HTTP 429 during verification. The file page, CC BY-SA 3.0 license, Ogg format, and direct URL are present; playback is disabled until a retry confirms access.",
+      "audio_verification": "rate_limited"
     },
     {
       "id": "jan-satyagraha-pyaaro-re",
@@ -288,8 +303,9 @@
       "license_url": "https://creativecommons.org/licenses/by-sa/3.0/",
       "attribution_info": "Ekta Kala Manch, cultural branch of Ekta Parishad. Commons records VRT permission ticket 2010090510001865.",
       "source_page_url": "https://commons.wikimedia.org/wiki/File:Jan_Satyagraha_Pyaaro_Re.ogg",
-      "availability": "available",
-      "availability_note": ""
+      "availability": "unavailable",
+      "availability_note": "Wikimedia Commons returned HTTP 429 during verification. The file page, CC BY-SA 3.0 license, Ogg format, and direct URL are present; playback is disabled until a retry confirms access.",
+      "audio_verification": "rate_limited"
     },
     {
       "id": "desha-desha-nannadu",
@@ -304,10 +320,11 @@
       "source_platform": "Wikimedia Commons",
       "license_type": "CC BY-SA 2.5",
       "license_url": "https://creativecommons.org/licenses/by-sa/2.5/",
-      "attribution_info": "Geet Ganga. Wikimedia Commons records verified rights-holder permission.",
+      "attribution_info": "Geet Ganga. Commons credits geetganga.org and records verified rights-holder permission.",
       "source_page_url": "https://commons.wikimedia.org/wiki/File:%E0%B2%A6%E0%B3%87%E0%B2%B6_%E0%B2%A6%E0%B3%87%E0%B2%B6_%E0%B2%A8%E0%B2%A8%E0%B3%8D%E0%B2%A8%E0%B2%A6%E0%B3%81.ogg",
-      "availability": "available",
-      "availability_note": ""
+      "availability": "unavailable",
+      "availability_note": "Wikimedia Commons returned HTTP 429 during verification. The file page, CC BY-SA 2.5 license, Ogg format, and direct URL are present; playback is disabled until a retry confirms access.",
+      "audio_verification": "rate_limited"
     },
     {
       "id": "belageddu",
@@ -325,7 +342,8 @@
       "attribution_info": "Commercial recording metadata retained for continuity; no free direct-audio license was verified.",
       "source_page_url": null,
       "availability": "unavailable",
-      "availability_note": "No verified free direct-audio source. Playback is disabled."
+      "availability_note": "No verified free direct-audio source. Playback is disabled.",
+      "audio_verification": "no_licensed_source"
     },
     {
       "id": "anisuthide",
@@ -343,7 +361,8 @@
       "attribution_info": "Commercial recording metadata retained for continuity; no free direct-audio license was verified.",
       "source_page_url": null,
       "availability": "unavailable",
-      "availability_note": "No verified free direct-audio source. Playback is disabled."
+      "availability_note": "No verified free direct-audio source. Playback is disabled.",
+      "audio_verification": "no_licensed_source"
     },
     {
       "id": "singara-siriye",
@@ -361,7 +380,8 @@
       "attribution_info": "Commercial recording metadata retained for continuity; no free direct-audio license was verified.",
       "source_page_url": null,
       "availability": "unavailable",
-      "availability_note": "No verified free direct-audio source. Playback is disabled."
+      "availability_note": "No verified free direct-audio source. Playback is disabled.",
+      "audio_verification": "no_licensed_source"
     },
     {
       "id": "karabuu",
@@ -379,7 +399,8 @@
       "attribution_info": "Commercial recording metadata retained for continuity; no free direct-audio license was verified.",
       "source_page_url": null,
       "availability": "unavailable",
-      "availability_note": "No verified free direct-audio source. Playback is disabled."
+      "availability_note": "No verified free direct-audio source. Playback is disabled.",
+      "audio_verification": "no_licensed_source"
     },
     {
       "id": "tagaru-banthu-tagaru",
@@ -397,7 +418,8 @@
       "attribution_info": "Commercial recording metadata retained for continuity; no free direct-audio license was verified.",
       "source_page_url": null,
       "availability": "unavailable",
-      "availability_note": "No verified free direct-audio source. Playback is disabled."
+      "availability_note": "No verified free direct-audio source. Playback is disabled.",
+      "audio_verification": "no_licensed_source"
     },
     {
       "id": "chuttu-chuttu",
@@ -415,7 +437,8 @@
       "attribution_info": "Commercial recording metadata retained for continuity; no free direct-audio license was verified.",
       "source_page_url": null,
       "availability": "unavailable",
-      "availability_note": "No verified free direct-audio source. Playback is disabled."
+      "availability_note": "No verified free direct-audio source. Playback is disabled.",
+      "audio_verification": "no_licensed_source"
     },
     {
       "id": "marali-manasaagide",
@@ -433,7 +456,8 @@
       "attribution_info": "Commercial recording metadata retained for continuity; no free direct-audio license was verified.",
       "source_page_url": null,
       "availability": "unavailable",
-      "availability_note": "No verified free direct-audio source. Playback is disabled."
+      "availability_note": "No verified free direct-audio source. Playback is disabled.",
+      "audio_verification": "no_licensed_source"
     }
   ]
 }

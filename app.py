@@ -489,6 +489,7 @@ def _load_music_library():
         "source_platform",
         "license_type",
         "availability",
+        "audio_verification",
     )
     for song in library["songs"]:
         if not isinstance(song, dict):
@@ -511,21 +512,44 @@ def _load_music_library():
                 raise ValueError(f"Music library song {song['id']} has an invalid {field}.")
         if song["availability"] not in {"available", "unavailable"}:
             raise ValueError(f"Music library song {song['id']} has an invalid availability status.")
-        if song["availability"] == "available":
+        verification = song["audio_verification"]
+        if verification not in {
+            "playback_verified",
+            "rate_limited",
+            "playback_unverified",
+            "no_licensed_source",
+        }:
+            raise ValueError(f"Music library song {song['id']} has an invalid audio verification status.")
+
+        if (song["availability"] == "available") != (verification == "playback_verified"):
+            raise ValueError(f"Music library song {song['id']} has inconsistent audio availability.")
+        if verification == "rate_limited" and song.get("audio_url") is None:
+            raise ValueError(f"Rate-limited song {song['id']} must retain its candidate audio URL.")
+        if verification in {"playback_unverified", "no_licensed_source"} and song.get("audio_url") is not None:
+            raise ValueError(f"Unverified song {song['id']} cannot expose a playable audio URL.")
+        if verification == "no_licensed_source":
+            if song["license_type"] != "Not verified":
+                raise ValueError(f"Song {song['id']} without a licensed source cannot claim a license.")
+            if song.get("source_page_url") is not None or song.get("license_url") is not None:
+                raise ValueError(f"Song {song['id']} without a licensed source cannot link unverified metadata.")
+        else:
             if not isinstance(song.get("attribution_info"), str) or not song["attribution_info"].strip():
-                raise ValueError(f"Available song {song['id']} must include attribution information.")
-            if not song.get("audio_url") or not song.get("source_page_url") or not song.get("license_url"):
-                raise ValueError(f"Available song {song['id']} must include verified source and license links.")
+                raise ValueError(f"Licensed song {song['id']} must include attribution information.")
+            if not song.get("source_page_url") or not song.get("license_url"):
+                raise ValueError(f"Licensed song {song['id']} must include source and license links.")
             if SUPPORTED_LICENSE_URLS.get(song["license_type"]) != song["license_url"]:
                 raise ValueError(f"Music library song {song['id']} has an unsupported license type.")
-            audio_path = urlsplit(song["audio_url"]).path.lower()
             source_path = urlsplit(song["source_page_url"]).path
-            if not audio_path.endswith((".ogg", ".oga", ".wav", ".mp3")):
-                raise ValueError(f"Music library song {song['id']} has an unsupported direct audio format.")
             if not source_path.startswith("/wiki/File:"):
                 raise ValueError(f"Music library song {song['id']} has an invalid source page.")
-        elif song.get("audio_url") is not None:
-            raise ValueError(f"Unavailable song {song['id']} cannot include an audio URL.")
+            if verification in {"playback_verified", "rate_limited"}:
+                if not song.get("audio_url"):
+                    raise ValueError(f"Song {song['id']} must include its direct audio URL.")
+                audio_path = urlsplit(song["audio_url"]).path.lower()
+                if not audio_path.endswith((".ogg", ".oga", ".wav", ".mp3")):
+                    raise ValueError(f"Music library song {song['id']} has an unsupported direct audio format.")
+            elif song.get("audio_url") is not None:
+                raise ValueError(f"Unverified song {song['id']} cannot include a playable audio URL.")
     return library
 
 

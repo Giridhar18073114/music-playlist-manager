@@ -6,6 +6,11 @@
   const recentSongIds = [];
   const audioPlayer = document.getElementById("audio-player");
   let playbackErrorNotified = false;
+  let playbackAttemptId = 0;
+  let playbackPending = false;
+  let playbackLoadTimeoutId = null;
+  let switchingAudioSource = false;
+  let playlistTransitionQueue = Promise.resolve();
   let playlistState = {
     songs: [],
     current_song_id: null,
@@ -158,6 +163,7 @@
       audio_url: catalogSong ? catalogSong.audio_url : null,
       source_page_url: catalogSong ? catalogSong.source_page_url : null,
       availability: catalogSong ? catalogSong.availability : "unavailable",
+      audio_verification: catalogSong ? catalogSong.audio_verification : "playback_unverified",
       availability_note: catalogSong ? catalogSong.availability_note : "No verified direct audio source is linked to this playlist entry.",
       catalog_id: catalogSong ? catalogSong.id : "",
     };
@@ -232,6 +238,8 @@
       sourceStatus.className = `library-source-status${song.availability === "available" ? " is-available" : " is-unavailable"}`;
       sourceStatus.textContent = song.availability === "available"
         ? `Direct audio · ${song.license_type}`
+        : song.audio_verification === "rate_limited"
+          ? "Temporarily unavailable · source rate-limited"
         : song.license_type === "Not verified"
           ? "Unavailable · no verified audio license"
           : "Unavailable · audio could not be verified";
@@ -246,7 +254,11 @@
       playButton.className = "button button-primary";
       playButton.dataset.libraryAction = "play";
       playButton.dataset.librarySongId = song.id;
-      playButton.textContent = song.availability === "available" ? "▶ Play" : "Unavailable";
+      playButton.textContent = song.availability === "available"
+        ? "▶ Play"
+        : song.audio_verification === "rate_limited"
+          ? "Rate limited"
+          : "Unavailable";
       playButton.disabled = song.availability !== "available";
       if (playButton.disabled) playButton.title = song.availability_note;
       const addButton = document.createElement("button");
@@ -274,10 +286,48 @@
     });
   }
 
-  function reportPlaybackError() {
-    byId("player-status-text").textContent = "Audio could not be played";
+  function setPlayerStatus(message) {
+    byId("player-status-text").textContent = message;
+  }
+
+  function clearPlaybackLoadTimeout() {
+    if (playbackLoadTimeoutId !== null) {
+      window.clearTimeout(playbackLoadTimeoutId);
+      playbackLoadTimeoutId = null;
+    }
+  }
+
+  function schedulePlaybackLoadTimeout(attemptId) {
+    clearPlaybackLoadTimeout();
+    playbackLoadTimeoutId = window.setTimeout(() => {
+      playbackLoadTimeoutId = null;
+      if (attemptId !== playbackAttemptId || !playbackPending) return;
+      playbackPending = false;
+      setPlayerStatus("Audio loading timed out");
+      if (!playbackErrorNotified) {
+        showToast("The audio source did not start in time. It may be temporarily throttling requests.", true);
+        playbackErrorNotified = true;
+      }
+    }, 20000);
+  }
+
+  function reportPlaybackError(attemptId, error = null) {
+    if (attemptId !== playbackAttemptId) return;
+    clearPlaybackLoadTimeout();
+    playbackPending = false;
+    const mediaErrorCode = audioPlayer.error?.code;
+    const message = error?.name === "NotAllowedError"
+      ? "Your browser blocked automatic playback. Press Play in the audio controls to start this track."
+      : error?.name === "AbortError" || mediaErrorCode === 1
+        ? "Playback was interrupted before the track started."
+        : mediaErrorCode === 2
+          ? "The audio connection failed. The source may be temporarily throttling requests."
+          : mediaErrorCode === 3
+            ? "Your browser could not decode this audio format."
+            : "This audio file could not be loaded. The source may be throttling or unavailable; check its source page or try another track.";
+    setPlayerStatus("Audio playback failed");
     if (!playbackErrorNotified) {
-      showToast("This audio source could not be played. Check the source link or try another track.", true);
+      showToast(message, true);
       playbackErrorNotified = true;
     }
   }
@@ -291,15 +341,34 @@
     playbackErrorNotified = false;
     if (audioPlayer.getAttribute("src") !== song.audio_url) {
       setPlayerTrack(song, false);
+    } else if (audioPlayer.error) {
+      playbackAttemptId += 1;
+      playbackErrorNotified = false;
+      audioPlayer.load();
     }
-    audioPlayer.play().catch(reportPlaybackError);
+    const attemptId = playbackAttemptId;
+    playbackPending = true;
+    setPlayerStatus("Loading audio…");
+    schedulePlaybackLoadTimeout(attemptId);
+    audioPlayer.play().catch((error) => {
+      if (attemptId !== playbackAttemptId) return;
+      if (error.name === "AbortError" && switchingAudioSource) return;
+      reportPlaybackError(attemptId, error);
+    });
   }
 
   function setPlayerTrack(song, autoplay) {
+    const attemptId = ++playbackAttemptId;
+    clearPlaybackLoadTimeout();
     playbackErrorNotified = false;
+    playbackPending = false;
+    switchingAudioSource = true;
     audioPlayer.pause();
     audioPlayer.removeAttribute("src");
     audioPlayer.load();
+    window.setTimeout(() => {
+      if (attemptId === playbackAttemptId) switchingAudioSource = false;
+    }, 0);
 
     const artwork = byId("player-artwork");
     const streamLink = byId("player-stream-link");
@@ -307,7 +376,7 @@
       byId("player-song-name").textContent = "Nothing playing";
       byId("player-artist-name").textContent = "Choose a track from your playlist";
       byId("player-album-name").textContent = "";
-      byId("player-status-text").textContent = "C playlist ready";
+      setPlayerStatus("C playlist ready");
       artwork.textContent = "♫";
       streamLink.classList.add("hidden");
       return;
@@ -325,28 +394,42 @@
     }
 
     if (song.availability !== "available" || !song.audio_url) {
-      byId("player-status-text").textContent = "Audio unavailable — playback is disabled";
+      setPlayerStatus(song.audio_verification === "rate_limited"
+        ? "Audio temporarily unavailable — source rate-limited"
+        : "Audio unavailable — playback is disabled");
       if (autoplay) showToast(song.availability_note || "No verified direct audio source is available.", true);
       return;
     }
 
     audioPlayer.src = song.audio_url;
     audioPlayer.load();
-    byId("player-status-text").textContent = "Direct audio ready";
+    setPlayerStatus("Loading audio…");
     if (autoplay) startPlayerTrack(song);
   }
 
-  async function playPlaylistSong(id) {
+  function enqueuePlaylistTransition(operation) {
+    const pending = playlistTransitionQueue.then(operation, operation);
+    playlistTransitionQueue = pending.catch(() => {});
+    return pending;
+  }
+
+  async function playPlaylistSongNow(id) {
     const result = await sendAction("play", { id });
     const song = songById(result.current_song_id);
     rememberSong(result.current_song_id);
     startPlayerTrack(song);
   }
 
-  async function movePlaylist(action) {
-    const result = await sendAction(action);
-    rememberSong(result.current_song_id);
-    startPlayerTrack(songById(result.current_song_id));
+  function playPlaylistSong(id) {
+    return enqueuePlaylistTransition(() => playPlaylistSongNow(id));
+  }
+
+  function movePlaylist(action) {
+    return enqueuePlaylistTransition(async () => {
+      const result = await sendAction(action);
+      rememberSong(result.current_song_id);
+      startPlayerTrack(songById(result.current_song_id));
+    });
   }
 
   async function addLibrarySong(catalogSong) {
@@ -361,14 +444,16 @@
     return addedSong;
   }
 
-  async function playLibrarySong(catalogSong) {
+  function playLibrarySong(catalogSong) {
     if (catalogSong.availability !== "available" || !catalogSong.audio_url) {
       showToast(catalogSong.availability_note || "No verified direct audio source is available.", true);
       return;
     }
-    let playlistSong = playlistState.songs.find((song) => song.catalog_id === catalogSong.id);
-    if (!playlistSong) playlistSong = await addLibrarySong(catalogSong);
-    await playPlaylistSong(playlistSong.id);
+    return enqueuePlaylistTransition(async () => {
+      let playlistSong = playlistState.songs.find((song) => song.catalog_id === catalogSong.id);
+      if (!playlistSong) playlistSong = await addLibrarySong(catalogSong);
+      await playPlaylistSongNow(playlistSong.id);
+    });
   }
 
   function rememberSong(id) {
@@ -806,16 +891,52 @@
     }
   });
   audioPlayer.addEventListener("play", () => {
-    byId("player-status-text").textContent = "Playing direct audio";
+    if (!audioPlayer.hasAttribute("src")) return;
+    playbackPending = true;
+    setPlayerStatus("Loading audio…");
+    schedulePlaybackLoadTimeout(playbackAttemptId);
+  });
+  audioPlayer.addEventListener("loadstart", () => {
+    if (audioPlayer.hasAttribute("src")) {
+      setPlayerStatus("Loading audio…");
+    }
+  });
+  audioPlayer.addEventListener("canplay", () => {
+    if (audioPlayer.hasAttribute("src") && audioPlayer.paused) {
+      setPlayerStatus("Ready to play");
+    }
+  });
+  audioPlayer.addEventListener("waiting", () => {
+    if (audioPlayer.hasAttribute("src") && !audioPlayer.paused) {
+      setPlayerStatus("Buffering audio…");
+    }
+  });
+  audioPlayer.addEventListener("stalled", () => {
+    if (audioPlayer.hasAttribute("src") && !audioPlayer.paused) {
+      setPlayerStatus("Audio connection stalled…");
+    }
+  });
+  audioPlayer.addEventListener("playing", () => {
+    clearPlaybackLoadTimeout();
+    playbackPending = false;
+    setPlayerStatus("Playing direct audio");
   });
   audioPlayer.addEventListener("pause", () => {
-    if (audioPlayer.hasAttribute("src") && !audioPlayer.ended && !audioPlayer.error) {
-      byId("player-status-text").textContent = "Playback paused";
+    if (
+      !switchingAudioSource &&
+      audioPlayer.hasAttribute("src") &&
+      !audioPlayer.ended &&
+      !audioPlayer.error
+    ) {
+      clearPlaybackLoadTimeout();
+      playbackPending = false;
+      setPlayerStatus("Playback paused");
     }
   });
   audioPlayer.addEventListener("error", () => {
-    if (!audioPlayer.hasAttribute("src")) return;
-    reportPlaybackError();
+    if (!audioPlayer.hasAttribute("src") || !audioPlayer.error) return;
+    if (switchingAudioSource && audioPlayer.error.code === 1) return;
+    reportPlaybackError(playbackAttemptId);
   });
   audioPlayer.addEventListener("ended", () => {
     movePlaylist("next").catch((error) => showToast(error.message, true));

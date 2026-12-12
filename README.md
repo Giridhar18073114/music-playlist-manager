@@ -4,7 +4,7 @@ A responsive music dashboard built with HTML, CSS, JavaScript, Python Flask, and
 
 ## Features
 
-- Browse 24 catalog entries across English, Hindi, and Kannada; 14 have a verified direct audio source and license, and 10 are clearly marked unavailable.
+- Browse all 24 catalog entries across English, Hindi, and Kannada. Two recordings are currently browser-verified; 12 licensed Commons sources are disabled while their URLs are rate-limited; 10 other entries remain unavailable because playback was not verified or a free license was not established.
 - Filter the library by title/artist, language, artist, and genre.
 - Play licensed recordings directly in the browser with the native HTML5 `<audio controls>` player. Its controls provide play/pause, seeking, elapsed/total time, and volume.
 - Use C-backed previous/next navigation; the player advances through the C playlist when audio ends.
@@ -17,19 +17,26 @@ Library metadata is in `data/music_library.json`. Wikimedia Commons was chosen b
 
 ## Audio availability and compatibility
 
-Fourteen recordings are marked playable after direct-file, license, and browser playback checks: five English recordings, eight Hindi recordings, and one Kannada recording. **State Song of Montana** (CC0) and **Don't You Know** (CC BY 3.0) have source/license pages, but the tested browser could not confirm audio playback; both are disabled pending re-verification. Eight other entries are metadata-only: seven Kannada commercial recordings and **Blinding Lights**, for which no free audio license was verified. Unavailable entries have no playable audio URL.
+The catalog records the result of the latest audio check in each entry's `audio_verification` field:
 
-| Language | Browser-verified direct-play recordings | License |
+- **Two playback-verified tracks:** *Be Thankful Song* (Ogg, CC BY 3.0) and *Binbataye* (OGA/Ogg, CC BY-SA 3.0). Both were streamed in Chromium and reported playable media metadata.
+- **Twelve rate-limited tracks:** their Commons file pages exist, the direct paths and file formats match, and the Commons API license metadata matches the catalog. Direct range requests returned HTTP 429, so playback is disabled until a later check confirms access. A 429 is treated as temporary rate limiting, not proof that a file is dead.
+- **Two playback-unverified Commons tracks:** *State Song of Montana* (CC0) and *Don't You Know* (CC BY 3.0). They remain disabled because prior browser playback was not confirmed.
+- **Eight entries without a verified free audio source:** seven Kannada commercial recordings and *Blinding Lights*. Their catalog information is retained, but they have no audio URL.
+
+All 14 URLs previously marked playable were checked: two returned HTTP 206 and twelve returned HTTP 429. The 14 corresponding Commons file pages currently exist, their listed formats are Ogg/OGA or WAV, their direct file paths match the catalog, and their Commons license labels match the recorded license. The two HTTP 206 results were then played in Chromium. No file returned 404/410, so no replacement URL was justified. The twelve rate-limited tracks keep their candidate source URLs and attribution in the catalog but the player does not expose a Play action for them.
+
+| Language | Playback-verified recordings | License |
 |---|---|---|
-| English | Be Thankful Song; Boykisser; Scarborough Fair; Old Nassau; Turkey in the Straw | CC BY 3.0, CC BY-SA 3.0 |
-| Hindi | Binbataye; Ektara; Aa Gai Satyagraha; Chalo Bhaiya Ekta Banaake; Dilli Mein Ude Re; Humein Cheenane Hai; Jan Satyagraha Hamara; Jan Satyagraha Pyaaro Re | CC BY-SA 3.0, CC BY-SA 4.0 |
-| Kannada | Desha Desha Nannadu | CC BY-SA 2.5 |
+| English | Be Thankful Song | CC BY 3.0 |
+| Hindi | Binbataye | CC BY-SA 3.0 |
+| Kannada | None currently verified | — |
 
-Individual creator/performer credits, source pages, and license links are in the JSON catalog and shown on each playable card.
+The twelve rate-limited recordings are not listed as playable. Individual creator/performer credits, source pages, and license links remain in the JSON catalog. Their cards identify the rate-limit status and leave playback disabled.
 
-The playable audio files use Ogg/OGA and WAV formats. Playback was tested in the integrated Chromium browser; codec support varies in other browsers, particularly for Ogg in Safari. The browser streams the source directly; the app does not fetch/read media bytes in JavaScript, so it does not require CORS permission for cross-origin playback. Seeking depends on the source host supporting byte-range requests. External files can move, become rate-limited, or be removed; playback errors appear in the player, and each playable card links to its source and license.
+The catalog uses Ogg/OGA and WAV files; the Flask catalog validator also permits MP3, though no current catalog entry uses it. HTML5 codec support varies by browser, particularly for Ogg in Safari and some mobile browsers. Playback streams directly from Wikimedia Commons; the app does not fetch media bytes through Flask and does not require cross-origin JavaScript access. Seeking depends on the source supporting byte ranges. Wikimedia may throttle requests, and a browser can reject a source or codec even when its Commons page and license are valid. The player reports loading, buffering, playback, and media failures; each licensed entry links to its source page.
 
-CC BY and CC BY-SA tracks require attribution; CC BY-SA also has share-alike terms for adaptations. Credit and license links are shown on cards and stored in the JSON catalog. Verify the linked license before redistributing, adapting, or embedding a recording outside this demonstration.
+CC BY and CC BY-SA recordings require appropriate attribution and a license link; CC BY-SA also requires adaptations to use the same or a compatible license. CC0 is dedicated to the public domain, although the catalog retains source credit. Credits and license links are stored in the JSON catalog and shown on library cards. Confirm the linked file page and license before reusing a recording outside this demonstration.
 
 ## Requirements
 
@@ -83,7 +90,7 @@ Run from the project directory:
 .\.venv\Scripts\python.exe -m unittest discover -s tests -t . -v
 ```
 
-The automated suite exercises the real C service through Flask and checks linked-list operations, stack reversal, previous/next, source/license schema, URL validation, unavailable entries, and all 24 records being addable to C. Browser checks additionally covered native controls, audio loading/playback, seeking, next/previous, end-of-track advance, library search/filters, and a 375 CSS-pixel viewport.
+The automated suite exercises the real C service through Flask and checks linked-list operations, stack reversal, previous/next, source/license schema, URL validation, rate-limited/unavailable entries, and all 24 records being addable to C. A Chromium check streamed the two currently verified recordings. Controls remain native HTML5 controls; browser, codec, mobile, and Wikimedia rate-limit behavior can vary.
 
 ## Deploy to Render
 

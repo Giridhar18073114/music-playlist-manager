@@ -73,8 +73,9 @@ class PlaylistWebTests(unittest.TestCase):
         )
         self.assertIn(b'<audio id="audio-player" controls', page.data)
         self.assertIn(b'id="genre-filter"', page.data)
-        self.assertEqual(sum(song["availability"] == "available" for song in library.json["songs"]), 14)
-        self.assertEqual(sum(song["availability"] == "unavailable" for song in library.json["songs"]), 10)
+        self.assertEqual(sum(song["availability"] == "available" for song in library.json["songs"]), 2)
+        self.assertEqual(sum(song["audio_verification"] == "rate_limited" for song in library.json["songs"]), 12)
+        self.assertEqual(sum(song["availability"] == "unavailable" for song in library.json["songs"]), 22)
 
     def test_default_app_starts_c_service_inside_first_playlist_request(self):
         app = create_app()
@@ -441,20 +442,30 @@ class PlaylistWebTests(unittest.TestCase):
         songs = self.client.get("/api/library").json["songs"]
         for song in songs:
             self.assertIn("audio_url", song)
+            self.assertIn(
+                song["audio_verification"],
+                {"playback_verified", "rate_limited", "playback_unverified", "no_licensed_source"},
+            )
             self.assertIn("source_platform", song)
             self.assertIn("license_type", song)
             self.assertIn("attribution_info", song)
             self.assertNotIn("preview_url", song)
-            if song["availability"] == "available":
+            if song["audio_verification"] in {"playback_verified", "rate_limited"}:
                 audio = urlsplit(song["audio_url"])
                 source = urlsplit(song["source_page_url"])
                 license_link = urlsplit(song["license_url"])
+                self.assertEqual(
+                    song["availability"],
+                    "available" if song["audio_verification"] == "playback_verified" else "unavailable",
+                )
                 self.assertEqual(audio.hostname, "upload.wikimedia.org")
                 self.assertTrue(audio.path.lower().endswith((".ogg", ".oga", ".wav", ".mp3")))
                 self.assertEqual(source.hostname, "commons.wikimedia.org")
                 self.assertEqual(license_link.hostname, "creativecommons.org")
                 self.assertEqual(SUPPORTED_LICENSE_URLS[song["license_type"]], song["license_url"])
                 self.assertTrue(song["attribution_info"])
+                if song["audio_verification"] == "rate_limited":
+                    self.assertIn("HTTP 429", song["availability_note"])
             else:
                 self.assertIsNone(song["audio_url"])
                 self.assertTrue(song["availability_note"])
@@ -463,6 +474,14 @@ class PlaylistWebTests(unittest.TestCase):
                 if song["license_url"] is not None:
                     self.assertEqual(urlsplit(song["license_url"]).hostname, "creativecommons.org")
 
+        self.assertEqual(
+            sum(song["audio_verification"] == "playback_verified" for song in songs),
+            2,
+        )
+        self.assertEqual(
+            sum(song["audio_verification"] == "rate_limited" for song in songs),
+            12,
+        )
         self.assertTrue(_validated_catalog_url(
             "https://upload.wikimedia.org/wikipedia/commons/example.ogg",
             "upload.wikimedia.org",

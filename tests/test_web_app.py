@@ -1,6 +1,7 @@
 import unittest
+from urllib.parse import urlsplit
 
-from app import CPlaylistService, create_app
+from app import CPlaylistService, SUPPORTED_LICENSE_URLS, _validated_catalog_url, create_app
 
 
 class PlaylistWebTests(unittest.TestCase):
@@ -40,6 +41,18 @@ class PlaylistWebTests(unittest.TestCase):
         self.assertEqual(state.json["statistics"]["count"], 0)
         self.assertEqual(state.json["songs"], [])
 
+        library = self.client.get("/api/library")
+        self.assertEqual(library.status_code, 200)
+        self.assertEqual(len(library.json["songs"]), 24)
+        self.assertEqual(
+            {song["language"] for song in library.json["songs"]},
+            {"English", "Hindi", "Kannada"},
+        )
+        self.assertIn(b'<audio id="audio-player" controls', page.data)
+        self.assertIn(b'id="genre-filter"', page.data)
+        self.assertEqual(sum(song["availability"] == "available" for song in library.json["songs"]), 14)
+        self.assertEqual(sum(song["availability"] == "unavailable" for song in library.json["songs"]), 10)
+
     def test_linked_list_operations_and_stack_reverse(self):
         self.assertEqual(self.add_song("First Light", "The Aster", duration=121).json["songs"][0]["id"], 1)
         self.add_song("Night Drive", "The Aster", duration=200)
@@ -58,6 +71,10 @@ class PlaylistWebTests(unittest.TestCase):
         self.assertEqual(next_song.json["current_song_id"], 3)
         wrapped = self.post_action("next")
         self.assertEqual(wrapped.json["current_song_id"], 1)
+        previous = self.post_action("previous")
+        self.assertEqual(previous.json["current_song_id"], 3)
+        wrapped_previous = self.post_action("previous")
+        self.assertEqual(wrapped_previous.json["current_song_id"], 2)
 
         deleted = self.post_action("delete", id=1)
         self.assertTrue(deleted.json["ok"])
@@ -99,6 +116,71 @@ class PlaylistWebTests(unittest.TestCase):
         created = self.add_song("夜に駆ける", artist="YOASOBI", album="THE BOOK", duration=261)
         self.assertEqual(created.status_code, 200)
         self.assertEqual(created.json["songs"][0]["name"], "夜に駆ける")
+
+    def test_library_sources_and_previous_on_empty_playlist(self):
+        songs = self.client.get("/api/library").json["songs"]
+        for song in songs:
+            self.assertIn("audio_url", song)
+            self.assertIn("source_platform", song)
+            self.assertIn("license_type", song)
+            self.assertIn("attribution_info", song)
+            self.assertNotIn("preview_url", song)
+            if song["availability"] == "available":
+                audio = urlsplit(song["audio_url"])
+                source = urlsplit(song["source_page_url"])
+                license_link = urlsplit(song["license_url"])
+                self.assertEqual(audio.hostname, "upload.wikimedia.org")
+                self.assertTrue(audio.path.lower().endswith((".ogg", ".oga", ".wav", ".mp3")))
+                self.assertEqual(source.hostname, "commons.wikimedia.org")
+                self.assertEqual(license_link.hostname, "creativecommons.org")
+                self.assertEqual(SUPPORTED_LICENSE_URLS[song["license_type"]], song["license_url"])
+                self.assertTrue(song["attribution_info"])
+            else:
+                self.assertIsNone(song["audio_url"])
+                self.assertTrue(song["availability_note"])
+                if song["source_page_url"] is not None:
+                    self.assertEqual(urlsplit(song["source_page_url"]).hostname, "commons.wikimedia.org")
+                if song["license_url"] is not None:
+                    self.assertEqual(urlsplit(song["license_url"]).hostname, "creativecommons.org")
+
+        self.assertTrue(_validated_catalog_url(
+            "https://upload.wikimedia.org/wikipedia/commons/example.ogg",
+            "upload.wikimedia.org",
+        ))
+        self.assertFalse(_validated_catalog_url(
+            "https://example.com/audio.ogg",
+            "upload.wikimedia.org",
+        ))
+        self.assertFalse(_validated_catalog_url(
+            "https://upload.wikimedia.org/wikipedia/commons/example.ogg?redirect=1",
+            "upload.wikimedia.org",
+        ))
+
+        empty_previous = self.post_action("previous")
+        self.assertEqual(empty_previous.status_code, 400)
+        self.assertEqual(empty_previous.json["message"], "The playlist is empty.")
+
+    def test_every_library_song_can_be_added_to_the_c_list(self):
+        service = CPlaylistService()
+        client = create_app(service).test_client()
+        try:
+            songs = client.get("/api/library").json["songs"]
+            for song in songs:
+                response = client.post(
+                    "/api/action",
+                    json={
+                        "action": "add",
+                        "name": song["title"],
+                        "artist": song["artist"],
+                        "album": song["album"],
+                        "duration_seconds": song["duration_seconds"],
+                    },
+                )
+                self.assertEqual(response.status_code, 200, song["title"])
+            state = client.get("/api/state").json
+            self.assertEqual(state["statistics"]["count"], len(songs))
+        finally:
+            service.close()
 
 
 if __name__ == "__main__":

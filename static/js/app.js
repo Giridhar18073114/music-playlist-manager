@@ -4,12 +4,16 @@
   const views = [...document.querySelectorAll(".view")];
   const navLinks = [...document.querySelectorAll(".nav-link, .brand")];
   const recentSongIds = [];
+  const audioPlayer = document.getElementById("audio-player");
+  let playbackErrorNotified = false;
   let playlistState = {
     songs: [],
     current_song_id: null,
     statistics: { count: 0, duration_seconds: 0 },
   };
+  let librarySongs = [];
   let searchMatches = [];
+  let stateLoaded = false;
 
   const byId = (id) => document.getElementById(id);
   const songById = (id) => playlistState.songs.find((song) => song.id === Number(id));
@@ -54,6 +58,22 @@
       throw new Error(data.message || "Unable to load your playlist.");
     }
     applyState(data);
+    stateLoaded = true;
+  }
+
+  async function getLibrary() {
+    const response = await fetch("/api/library");
+    const data = await response.json();
+    if (!response.ok || !data.ok || !Array.isArray(data.songs)) {
+      throw new Error(data.message || "Unable to load the music library.");
+    }
+    librarySongs = data.songs;
+    populateLibraryFilters();
+    renderLibrary();
+    if (stateLoaded) {
+      applyState(playlistState);
+      setPlayerTrack(songById(playlistState.current_song_id), false);
+    }
   }
 
   async function sendAction(action, values = {}) {
@@ -73,16 +93,260 @@
   }
 
   function applyState(data) {
-    playlistState = data;
+    const previousCurrentId = playlistState.current_song_id;
+    playlistState = {
+      ...data,
+      songs: data.songs.map(enrichPlaylistSong),
+    };
     searchMatches = searchMatches
-      .map((match) => playlistState.songs.find((song) => song.id === match.id))
+      .map((match) => playlistState.songs.find((song) => song.id === match.id) || enrichPlaylistSong(match))
       .filter(Boolean);
     recentSongIds.splice(
       0,
       recentSongIds.length,
       ...recentSongIds.filter((id) => playlistState.songs.some((song) => song.id === id)),
     );
+    if (playlistState.current_song_id !== previousCurrentId) {
+      const current = songById(playlistState.current_song_id);
+      if (current) {
+        setPlayerTrack(current, false);
+      } else {
+        setPlayerTrack(null, false);
+      }
+    }
     renderAll();
+  }
+
+  function matchingLibrarySong(song) {
+    const normalize = (value) => String(value || "").trim().toLocaleLowerCase();
+    return librarySongs.find(
+      (item) =>
+        normalize(item.title) === normalize(song.name) &&
+        normalize(item.artist) === normalize(song.artist) &&
+        normalize(item.album) === normalize(song.album),
+    );
+  }
+
+  function enrichPlaylistSong(song) {
+    const catalogSong = matchingLibrarySong(song);
+    return {
+      ...song,
+      language: catalogSong ? catalogSong.language : "",
+      artwork_url: catalogSong ? catalogSong.artwork_url : null,
+      audio_url: catalogSong ? catalogSong.audio_url : null,
+      source_page_url: catalogSong ? catalogSong.source_page_url : null,
+      availability: catalogSong ? catalogSong.availability : "unavailable",
+      availability_note: catalogSong ? catalogSong.availability_note : "No verified direct audio source is linked to this playlist entry.",
+      catalog_id: catalogSong ? catalogSong.id : "",
+    };
+  }
+
+  function populateLibraryFilters() {
+    const languageFilter = byId("language-filter");
+    const artistFilter = byId("artist-filter");
+    const genreFilter = byId("genre-filter");
+    const languages = [...new Set(librarySongs.map((song) => song.language))].sort();
+    const artists = [...new Set(librarySongs.map((song) => song.artist))].sort((a, b) => a.localeCompare(b));
+    const genres = [...new Set(librarySongs.map((song) => song.genre))].sort((a, b) => a.localeCompare(b));
+    languageFilter.replaceChildren(new Option("All languages", ""));
+    artistFilter.replaceChildren(new Option("All artists", ""));
+    genreFilter.replaceChildren(new Option("All genres", ""));
+    languages.forEach((language) => languageFilter.add(new Option(language, language)));
+    artists.forEach((artist) => artistFilter.add(new Option(artist, artist)));
+    genres.forEach((genre) => genreFilter.add(new Option(genre, genre)));
+  }
+
+  function renderLibrary() {
+    const grid = byId("library-grid");
+    if (!grid) return;
+    grid.replaceChildren();
+    if (librarySongs.length === 0) return;
+
+    const query = byId("library-search-input").value.trim().toLocaleLowerCase();
+    const language = byId("language-filter").value;
+    const artist = byId("artist-filter").value;
+    const genre = byId("genre-filter").value;
+    const matches = librarySongs.filter((song) => {
+      const text = `${song.title} ${song.artist}`.toLocaleLowerCase();
+      return (!query || text.includes(query)) &&
+        (!language || song.language === language) &&
+        (!artist || song.artist === artist) &&
+        (!genre || song.genre === genre);
+    });
+
+    const availableCount = matches.filter((song) => song.availability === "available").length;
+    byId("library-meta").textContent =
+      `${matches.length} of ${librarySongs.length} songs · ${availableCount} playable · search by title or artist`;
+    if (matches.length === 0) {
+      grid.append(createEmptyState("No songs match", "Try another title, artist, or filter."));
+      return;
+    }
+
+    matches.forEach((song) => {
+      const card = document.createElement("article");
+      card.className = "library-card";
+
+      const artwork = document.createElement("div");
+      artwork.className = "library-artwork";
+      artwork.classList.add(`palette-${librarySongs.indexOf(song) % 5}`);
+      artwork.setAttribute("role", "img");
+      artwork.setAttribute("aria-label", `Artwork is not provided for ${song.title}`);
+      artwork.textContent = "♫";
+
+      const details = document.createElement("div");
+      details.className = "library-card-copy";
+      const title = document.createElement("h2");
+      title.textContent = song.title;
+      const artistName = document.createElement("p");
+      artistName.className = "library-artist";
+      artistName.textContent = song.artist;
+      const album = document.createElement("p");
+      album.className = "library-album";
+      album.textContent = song.album;
+      const metadata = document.createElement("div");
+      metadata.className = "library-card-meta";
+      metadata.textContent = `${song.language} · ${song.genre} · ${formatDuration(song.duration_seconds)}`;
+      const sourceStatus = document.createElement("p");
+      sourceStatus.className = `library-source-status${song.availability === "available" ? " is-available" : " is-unavailable"}`;
+      sourceStatus.textContent = song.availability === "available"
+        ? `Direct audio · ${song.license_type}`
+        : song.license_type === "Not verified"
+          ? "Unavailable · no verified audio license"
+          : "Unavailable · audio could not be verified";
+      const attribution = document.createElement("p");
+      attribution.className = "library-attribution";
+      attribution.textContent = song.attribution_info;
+
+      const actions = document.createElement("div");
+      actions.className = "library-card-actions";
+      const playButton = document.createElement("button");
+      playButton.type = "button";
+      playButton.className = "button button-primary";
+      playButton.dataset.libraryAction = "play";
+      playButton.dataset.librarySongId = song.id;
+      playButton.textContent = song.availability === "available" ? "▶ Play" : "Unavailable";
+      playButton.disabled = song.availability !== "available";
+      if (playButton.disabled) playButton.title = song.availability_note;
+      const addButton = document.createElement("button");
+      addButton.type = "button";
+      addButton.className = "button button-ghost";
+      addButton.dataset.libraryAction = "add";
+      addButton.dataset.librarySongId = song.id;
+      addButton.textContent = playlistState.songs.some((item) => item.catalog_id === song.id)
+        ? "＋ Add again"
+        : "＋ Add to playlist";
+      actions.append(playButton, addButton);
+      if (song.source_page_url) {
+        const sourceLink = document.createElement("a");
+        sourceLink.className = "library-stream-link";
+        sourceLink.href = song.source_page_url;
+        sourceLink.target = "_blank";
+        sourceLink.rel = "noopener noreferrer";
+        sourceLink.textContent = "Source + license ↗";
+        actions.append(sourceLink);
+      }
+
+      details.append(title, artistName, album, metadata, sourceStatus, attribution, actions);
+      card.append(artwork, details);
+      grid.append(card);
+    });
+  }
+
+  function reportPlaybackError() {
+    byId("player-status-text").textContent = "Audio could not be played";
+    if (!playbackErrorNotified) {
+      showToast("This audio source could not be played. Check the source link or try another track.", true);
+      playbackErrorNotified = true;
+    }
+  }
+
+  function startPlayerTrack(song) {
+    if (!song || song.availability !== "available" || !song.audio_url) {
+      setPlayerTrack(song, false);
+      showToast(song?.availability_note || "No verified direct audio source is available for this song.", true);
+      return;
+    }
+    playbackErrorNotified = false;
+    if (audioPlayer.getAttribute("src") !== song.audio_url) {
+      setPlayerTrack(song, false);
+    }
+    audioPlayer.play().catch(reportPlaybackError);
+  }
+
+  function setPlayerTrack(song, autoplay) {
+    playbackErrorNotified = false;
+    audioPlayer.pause();
+    audioPlayer.removeAttribute("src");
+    audioPlayer.load();
+
+    const artwork = byId("player-artwork");
+    const streamLink = byId("player-stream-link");
+    if (!song) {
+      byId("player-song-name").textContent = "Nothing playing";
+      byId("player-artist-name").textContent = "Choose a track from your playlist";
+      byId("player-album-name").textContent = "";
+      byId("player-status-text").textContent = "C playlist ready";
+      artwork.textContent = "♫";
+      streamLink.classList.add("hidden");
+      return;
+    }
+
+    byId("player-song-name").textContent = song.name;
+    byId("player-artist-name").textContent = song.artist;
+    byId("player-album-name").textContent = song.album;
+    artwork.textContent = "♫";
+    if (song.source_page_url) {
+      streamLink.href = song.source_page_url;
+      streamLink.classList.remove("hidden");
+    } else {
+      streamLink.classList.add("hidden");
+    }
+
+    if (song.availability !== "available" || !song.audio_url) {
+      byId("player-status-text").textContent = "Audio unavailable — playback is disabled";
+      if (autoplay) showToast(song.availability_note || "No verified direct audio source is available.", true);
+      return;
+    }
+
+    audioPlayer.src = song.audio_url;
+    audioPlayer.load();
+    byId("player-status-text").textContent = "Direct audio ready";
+    if (autoplay) startPlayerTrack(song);
+  }
+
+  async function playPlaylistSong(id) {
+    const result = await sendAction("play", { id });
+    const song = songById(result.current_song_id);
+    rememberSong(result.current_song_id);
+    startPlayerTrack(song);
+  }
+
+  async function movePlaylist(action) {
+    const result = await sendAction(action);
+    rememberSong(result.current_song_id);
+    startPlayerTrack(songById(result.current_song_id));
+  }
+
+  async function addLibrarySong(catalogSong) {
+    const result = await sendAction("add", {
+      name: catalogSong.title,
+      artist: catalogSong.artist,
+      album: catalogSong.album,
+      duration_seconds: catalogSong.duration_seconds,
+    });
+    const addedSong = playlistState.songs.find((song) => song.id === result.songs[result.songs.length - 1].id);
+    showToast(result.message);
+    return addedSong;
+  }
+
+  async function playLibrarySong(catalogSong) {
+    if (catalogSong.availability !== "available" || !catalogSong.audio_url) {
+      showToast(catalogSong.availability_note || "No verified direct audio source is available.", true);
+      return;
+    }
+    let playlistSong = playlistState.songs.find((song) => song.catalog_id === catalogSong.id);
+    if (!playlistSong) playlistSong = await addLibrarySong(catalogSong);
+    await playPlaylistSong(playlistSong.id);
   }
 
   function rememberSong(id) {
@@ -129,8 +393,16 @@
     main.className = "track-main";
     const cover = document.createElement("div");
     cover.className = `album-cover palette-${song.id % 5}`;
-    cover.setAttribute("aria-hidden", "true");
-    cover.textContent = "♫";
+    if (song.artwork_url) {
+      const image = document.createElement("img");
+      image.src = song.artwork_url;
+      image.alt = "";
+      image.loading = "lazy";
+      cover.append(image);
+    } else {
+      cover.setAttribute("aria-hidden", "true");
+      cover.textContent = "♫";
+    }
     const copy = document.createElement("div");
     copy.style.minWidth = "0";
     const title = document.createElement("strong");
@@ -145,6 +417,10 @@
     const album = document.createElement("span");
     album.className = "track-album";
     album.textContent = song.album;
+
+    const language = document.createElement("span");
+    language.className = "track-language";
+    language.textContent = song.language || "—";
 
     const id = document.createElement("span");
     id.className = "track-id";
@@ -162,7 +438,7 @@
       createTrackAction("delete", song.id, "×", `Delete ${song.name}`, "delete"),
     );
 
-    row.append(position, main, album, id, duration, actions);
+    row.append(position, main, album, language, id, duration, actions);
     return row;
   }
 
@@ -190,6 +466,7 @@
 
   function renderAll() {
     renderHome();
+    renderLibrary();
     renderPlaylist();
     renderStatistics();
     renderDsa();
@@ -208,9 +485,6 @@
     const current = songById(playlistState.current_song_id);
     byId("home-current-song").textContent = current ? current.name : "Nothing playing";
     byId("home-current-artist").textContent = current ? current.artist : "Choose a song to begin";
-    byId("player-song-name").textContent = current ? current.name : "Nothing playing";
-    byId("player-artist-name").textContent = current ? current.artist : "Choose a track from your playlist";
-    byId("player-status-text").textContent = current ? "Now playing from your C list" : "C playlist ready";
 
     renderTrackList(
       "home-track-list",
@@ -384,6 +658,25 @@
       return;
     }
 
+    const libraryButton = event.target.closest("[data-library-action]");
+    if (libraryButton) {
+      const catalogSong = librarySongs.find((song) => song.id === libraryButton.dataset.librarySongId);
+      if (!catalogSong) {
+        showToast("That library song is no longer available.", true);
+        return;
+      }
+      try {
+        if (libraryButton.dataset.libraryAction === "play") {
+          await playLibrarySong(catalogSong);
+        } else {
+          await addLibrarySong(catalogSong);
+        }
+      } catch (error) {
+        showToast(error.message, true);
+      }
+      return;
+    }
+
     const actionButton = event.target.closest("[data-track-action]");
     if (!actionButton) return;
 
@@ -395,8 +688,7 @@
 
     try {
       if (actionButton.dataset.trackAction === "play") {
-        await sendAction("play", { id: song.id });
-        rememberSong(song.id);
+        await playPlaylistSong(song.id);
       } else if (actionButton.dataset.trackAction === "edit") {
         openEditDialog(song);
       } else if (actionButton.dataset.trackAction === "delete") {
@@ -472,13 +764,39 @@
     }
   });
 
+  byId("library-search-input").addEventListener("input", renderLibrary);
+  byId("language-filter").addEventListener("change", renderLibrary);
+  byId("artist-filter").addEventListener("change", renderLibrary);
+  byId("genre-filter").addEventListener("change", renderLibrary);
+
   byId("next-button").addEventListener("click", async () => {
     try {
-      const result = await sendAction("next");
-      rememberSong(result.current_song_id);
+      await movePlaylist("next");
     } catch (error) {
       showToast(error.message, true);
     }
+  });
+  byId("previous-button").addEventListener("click", async () => {
+    try {
+      await movePlaylist("previous");
+    } catch (error) {
+      showToast(error.message, true);
+    }
+  });
+  audioPlayer.addEventListener("play", () => {
+    byId("player-status-text").textContent = "Playing direct audio";
+  });
+  audioPlayer.addEventListener("pause", () => {
+    if (audioPlayer.hasAttribute("src") && !audioPlayer.ended && !audioPlayer.error) {
+      byId("player-status-text").textContent = "Playback paused";
+    }
+  });
+  audioPlayer.addEventListener("error", () => {
+    if (!audioPlayer.hasAttribute("src")) return;
+    reportPlaybackError();
+  });
+  audioPlayer.addEventListener("ended", () => {
+    movePlaylist("next").catch((error) => showToast(error.message, true));
   });
 
   byId("play-all-button").addEventListener("click", () => byId("next-button").click());
@@ -506,6 +824,11 @@
 
   const initialView = window.location.hash.slice(1);
   setView(views.some((view) => view.id === `view-${initialView}`) ? initialView : "home");
+  getLibrary().catch((error) => {
+    byId("library-meta").textContent = "The music library could not be loaded.";
+    byId("library-error").textContent = error.message;
+    byId("library-error").classList.remove("hidden");
+  });
   getState().catch((error) => {
     showToast(error.message, true);
     byId("player-status-text").textContent = "C playlist unavailable";

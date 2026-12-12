@@ -39,6 +39,7 @@ static void add_song(Song **head, int *nextSongId, int *idExhausted);
 static void display_playlist(const Song *head);
 static void play_song(Song *head, Song **currentSong);
 static void play_next_song(Song *head, Song **currentSong);
+static void play_previous_song(Song *head, Song **currentSong);
 static void search_songs(const Song *head);
 static void delete_song(Song **head, Song **currentSong);
 static void update_song(Song *head);
@@ -457,6 +458,35 @@ static void play_next_song(Song *head, Song **currentSong)
 
     printf("Now playing:\n");
     print_song(*currentSong);
+}
+
+static void play_previous_song(Song *head, Song **currentSong)
+{
+    Song *song = head;
+    Song *previous = NULL;
+
+    if (head == NULL) {
+        return;
+    }
+
+    while (song != NULL && song != *currentSong) {
+        previous = song;
+        song = song->next;
+    }
+
+    if (song == NULL) {
+        *currentSong = head;
+        while ((*currentSong)->next != NULL) {
+            *currentSong = (*currentSong)->next;
+        }
+    } else if (previous != NULL) {
+        *currentSong = previous;
+    } else {
+        *currentSong = head;
+        while ((*currentSong)->next != NULL) {
+            *currentSong = (*currentSong)->next;
+        }
+    }
 }
 
 static int contains_case_insensitive(const char *text, const char *query)
@@ -1059,6 +1089,14 @@ static int run_json_service(void)
                                   ? head
                                   : currentSong->next;
                 strcpy(message, "Playing the next song.");
+            }
+        } else if (strcmp(action, "previous") == 0) {
+            if (head == NULL) {
+                ok = 0;
+                strcpy(message, "The playlist is empty.");
+            } else {
+                play_previous_song(head, &currentSong);
+                strcpy(message, "Playing the previous song.");
             }
         } else if (strcmp(action, "delete") == 0) {
             Song *removed;

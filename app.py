@@ -4,7 +4,9 @@ import os
 import shutil
 import subprocess
 import threading
+from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from flask import Flask, jsonify, render_template, request
 
@@ -12,7 +14,31 @@ from flask import Flask, jsonify, render_template, request
 PROJECT_ROOT = Path(__file__).resolve().parent
 TEXT_LIMIT_BYTES = 99
 MAX_DURATION_SECONDS = 2_147_483_647
-ALLOWED_ACTIONS = {"add", "search", "play", "next", "delete", "update", "reverse", "clear"}
+ALLOWED_ACTIONS = {
+    "add",
+    "search",
+    "play",
+    "next",
+    "previous",
+    "delete",
+    "update",
+    "reverse",
+    "clear",
+}
+LIBRARY_FILE = PROJECT_ROOT / "data" / "music_library.json"
+LIBRARY_URL_HOSTS = {
+    "audio_url": "upload.wikimedia.org",
+    "artwork_url": "upload.wikimedia.org",
+    "source_page_url": "commons.wikimedia.org",
+    "license_url": "creativecommons.org",
+}
+SUPPORTED_LICENSE_URLS = {
+    "CC0 1.0": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "CC BY 3.0": "https://creativecommons.org/licenses/by/3.0/",
+    "CC BY-SA 3.0": "https://creativecommons.org/licenses/by-sa/3.0/",
+    "CC BY-SA 4.0": "https://creativecommons.org/licenses/by-sa/4.0/",
+    "CC BY-SA 2.5": "https://creativecommons.org/licenses/by-sa/2.5/",
+}
 
 
 class CPlaylistService:
@@ -175,6 +201,83 @@ def _validated_duration(payload):
     return duration
 
 
+def _validated_catalog_url(value, expected_host):
+    if not isinstance(value, str):
+        return False
+    try:
+        parsed = urlsplit(value)
+        return (
+            parsed.scheme == "https"
+            and parsed.hostname == expected_host
+            and parsed.username is None
+            and parsed.password is None
+            and parsed.port in (None, 443)
+            and bool(parsed.path)
+            and not parsed.query
+            and not parsed.fragment
+        )
+    except ValueError:
+        return False
+
+
+@lru_cache(maxsize=1)
+def _load_music_library():
+    with LIBRARY_FILE.open("r", encoding="utf-8") as library_file:
+        library = json.load(library_file)
+    if not isinstance(library, dict) or not isinstance(library.get("songs"), list):
+        raise ValueError("The music library must contain a songs list.")
+
+    seen_ids = set()
+    required_text = (
+        "id",
+        "title",
+        "artist",
+        "album",
+        "language",
+        "genre",
+        "source_platform",
+        "license_type",
+        "availability",
+    )
+    for song in library["songs"]:
+        if not isinstance(song, dict):
+            raise ValueError("Every music library entry must be an object.")
+        if any(not isinstance(song.get(field), str) or not song[field].strip() for field in required_text):
+            raise ValueError("Every music library entry must include its ID and song details.")
+        if song["id"] in seen_ids:
+            raise ValueError("Music library song IDs must be unique.")
+        seen_ids.add(song["id"])
+        duration = song.get("duration_seconds")
+        if isinstance(duration, bool) or not isinstance(duration, int) or duration < 1:
+            raise ValueError(f"Music library song {song['id']} has an invalid duration.")
+        for field, expected_host in LIBRARY_URL_HOSTS.items():
+            value = song.get(field)
+            if field == "artwork_url" and value is None:
+                continue
+            if song["availability"] == "unavailable" and value is None:
+                continue
+            if not _validated_catalog_url(value, expected_host):
+                raise ValueError(f"Music library song {song['id']} has an invalid {field}.")
+        if song["availability"] not in {"available", "unavailable"}:
+            raise ValueError(f"Music library song {song['id']} has an invalid availability status.")
+        if song["availability"] == "available":
+            if not isinstance(song.get("attribution_info"), str) or not song["attribution_info"].strip():
+                raise ValueError(f"Available song {song['id']} must include attribution information.")
+            if not song.get("audio_url") or not song.get("source_page_url") or not song.get("license_url"):
+                raise ValueError(f"Available song {song['id']} must include verified source and license links.")
+            if SUPPORTED_LICENSE_URLS.get(song["license_type"]) != song["license_url"]:
+                raise ValueError(f"Music library song {song['id']} has an unsupported license type.")
+            audio_path = urlsplit(song["audio_url"]).path.lower()
+            source_path = urlsplit(song["source_page_url"]).path
+            if not audio_path.endswith((".ogg", ".oga", ".wav", ".mp3")):
+                raise ValueError(f"Music library song {song['id']} has an unsupported direct audio format.")
+            if not source_path.startswith("/wiki/File:"):
+                raise ValueError(f"Music library song {song['id']} has an invalid source page.")
+        elif song.get("audio_url") is not None:
+            raise ValueError(f"Unavailable song {song['id']} cannot include an audio URL.")
+    return library
+
+
 def create_app(playlist_service=None):
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = 16 * 1024
@@ -187,6 +290,14 @@ def create_app(playlist_service=None):
     @app.get("/")
     def home():
         return render_template("index.html")
+
+    @app.get("/api/library")
+    def music_library():
+        try:
+            return jsonify({"ok": True, **_load_music_library()}), 200
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            app.logger.error("Music library could not be loaded: %s", error)
+            return jsonify({"ok": False, "message": "The music library is temporarily unavailable."}), 500
 
     @app.get("/api/state")
     def playlist_state():

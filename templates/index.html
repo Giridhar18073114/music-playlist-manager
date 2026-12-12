@@ -22,8 +22,11 @@
         <a class="nav-link active" href="#home" data-view="home" title="Home">
           <span class="nav-icon" aria-hidden="true">⌂</span><span class="nav-label">Home</span>
         </a>
+        <a class="nav-link" href="#library" data-view="library" title="Music Library">
+          <span class="nav-icon" aria-hidden="true">♫</span><span class="nav-label">Music Library</span>
+        </a>
         <a class="nav-link" href="#playlist" data-view="playlist" title="My Playlist">
-          <span class="nav-icon" aria-hidden="true">♫</span><span class="nav-label">My Playlist</span>
+          <span class="nav-icon" aria-hidden="true">▤</span><span class="nav-label">My Playlist</span>
         </a>
         <a class="nav-link" href="#add" data-view="add" title="Add Songs">
           <span class="nav-icon" aria-hidden="true">＋</span><span class="nav-label">Add Songs</span>
@@ -72,7 +75,7 @@
               <h1>Your music.<br><span>Your sequence.</span></h1>
               <p>A playlist that grows one node at a time. Curate your sound and explore the data structure behind every track.</p>
               <div class="hero-actions">
-                <button class="button button-primary" type="button" data-go="playlist"><span aria-hidden="true">▶</span> Explore playlist</button>
+                <button class="button button-primary" type="button" data-go="library"><span aria-hidden="true">▶</span> Browse music</button>
                 <button class="button button-ghost" type="button" data-go="add"><span aria-hidden="true">＋</span> Add a song</button>
               </div>
               <div class="hero-footnote"><span class="code-pill">C • SINGLY LINKED LIST</span><span>Built for your next favorite</span></div>
@@ -102,6 +105,20 @@
             <article class="tip-card"><div class="tip-symbol">↗</div><div><span class="eyebrow">DSA INSIGHT</span><h3>No fixed playlist limit</h3><p>Each song is allocated as a linked-list node, so your playlist grows dynamically.</p></div><button class="icon-button" type="button" data-go="dsa" aria-label="Explore DSA visualization">→</button></article>
             <article class="mini-stat-card"><span class="eyebrow">PLAYBACK HISTORY</span><h3>Your recent rotation</h3><div id="home-recent-list" class="recent-mini-list"></div></article>
           </div>
+        </section>
+
+        <section class="view" id="view-library" data-title="Music Library">
+          <div class="page-heading"><div><span class="eyebrow">OPENLY LICENSED AUDIO</span><h1>Music library</h1><p>Browse 24 English, Hindi, and Kannada tracks. Direct playback is enabled only for recordings with a documented source and license.</p></div></div>
+          <div class="library-notice"><strong>Source and licensing</strong><span>Playable recordings stream directly from Wikimedia Commons. Check each track's source and license for attribution terms. Tracks without a verified free audio source are marked unavailable.</span></div>
+          <div class="library-filters">
+            <label class="library-search" for="library-search-input"><span aria-hidden="true">⌕</span><input id="library-search-input" type="search" placeholder="Search title or artist..." autocomplete="off"></label>
+            <label class="filter-label" for="language-filter">Language<select id="language-filter"><option value="">All languages</option></select></label>
+            <label class="filter-label" for="artist-filter">Artist<select id="artist-filter"><option value="">All artists</option></select></label>
+            <label class="filter-label" for="genre-filter">Genre<select id="genre-filter"><option value="">All genres</option></select></label>
+          </div>
+          <div class="library-meta" id="library-meta" aria-live="polite">Loading the music library…</div>
+          <div class="library-grid" id="library-grid"></div>
+          <div class="empty-note hidden" id="library-error" role="status"></div>
         </section>
 
         <section class="view" id="view-playlist" data-title="My Playlist">
@@ -164,10 +181,16 @@
     </main>
   </div>
 
-  <footer class="player-bar" aria-label="Playlist controls">
-    <div class="player-track"><div class="mini-cover" aria-hidden="true">♫</div><div class="player-copy"><strong id="player-song-name">Nothing playing</strong><span id="player-artist-name">Choose a track from your playlist</span></div></div>
-    <div class="player-controls"><span class="playback-note">PLAYBACK PREVIEW</span><button class="player-next" id="next-button" type="button" title="Play next song" aria-label="Play next song">▶|</button></div>
-    <div class="player-status"><span class="equalizer-dot"><i></i><i></i><i></i></span><span id="player-status-text">C playlist ready</span></div>
+  <footer class="player-bar" aria-label="Music player">
+    <div class="player-track"><div class="mini-cover music-art-placeholder" id="player-artwork" aria-hidden="true">♫</div><div class="player-copy"><strong id="player-song-name">Nothing playing</strong><span id="player-artist-name">Choose a track from your playlist</span><small id="player-album-name"></small></div></div>
+    <div class="player-controls">
+      <div class="player-buttons">
+        <button class="player-secondary" id="previous-button" type="button" title="Play previous song" aria-label="Play previous song">|◀</button>
+        <audio id="audio-player" controls preload="none" aria-label="Direct audio playback"></audio>
+        <button class="player-secondary" id="next-button" type="button" title="Play next song" aria-label="Play next song">▶|</button>
+      </div>
+    </div>
+    <div class="player-extras"><a id="player-stream-link" class="player-stream-link hidden" href="#" target="_blank" rel="noopener noreferrer">Attribution + license ↗</a><span id="player-status-text" class="player-status-text">C playlist ready</span></div>
   </footer>
 
   <dialog class="edit-dialog" id="edit-dialog">

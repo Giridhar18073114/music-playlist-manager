@@ -1,131 +1,127 @@
 # Music Playlist Manager
 
-A responsive music dashboard built with HTML, CSS, JavaScript, Python Flask, and a C playlist engine. **All playlist operations run in C** on a singly linked list; Flask validates requests and exchanges JSON-lines messages with one persistent C process. The reverse-order view uses a stack allocated by the C program.
+A responsive music dashboard built with HTML, CSS, JavaScript, Python Flask, and a C playlist engine. **C owns every playlist operation**: the singly linked list stores the songs, and the C stack produces the reverse-order view. Flask validates browser requests and exchanges JSON Lines with one persistent C process.
 
 ## Features
 
-- Add, play, advance, search, update, and delete songs.
-- Display total song count, total duration, current track, and artist summary.
-- Clear the playlist and show recently played tracks in the browser session.
-- Visualize the live `head -> Song -> Song -> NULL` structure.
-- Reverse the display using a C stack of song-node pointers.
-- Responsive dark dashboard with mobile navigation and playback controls.
+- Browse 24 catalog entries across English, Hindi, and Kannada; 14 have a verified direct audio source and license, and 10 are clearly marked unavailable.
+- Filter the library by title/artist, language, artist, and genre.
+- Play licensed recordings directly in the browser with the native HTML5 `<audio controls>` player. Its controls provide play/pause, seeking, elapsed/total time, and volume.
+- Use C-backed previous/next navigation; the player advances through the C playlist when audio ends.
+- Add and remove songs, search, update metadata, and reverse the playlist using the existing C linked list and stack.
+- Responsive dark dashboard with source/license attribution and unavailable-source messages.
 
-Playback is a playlist-navigation demonstration; it does not play audio files. Playlist data lives in the C process memory and resets when the server stops. Recently played history is held in the current browser session.
+Library metadata is in `data/music_library.json`. Wikimedia Commons was chosen because its file pages document source, author, and reuse license and provide direct upload URLs. Internet Archive search results included questionable license claims, so they were not treated as permission to use a recording. Jamendo requires a registered API application; no key is needed or used by this static catalog. Metadata is bundled locally; playback requests go from the browser directly to Wikimedia Commons. No music service API key is exposed or required.
+
+**Artwork:** the selected file pages do not provide reusable album-cover artwork for these recordings. The library therefore uses original CSS-generated placeholders rather than reusing copyrighted cover images.
+
+## Audio availability and compatibility
+
+Fourteen recordings are marked playable after direct-file, license, and browser playback checks: five English recordings, eight Hindi recordings, and one Kannada recording. **State Song of Montana** (CC0) and **Don't You Know** (CC BY 3.0) have source/license pages, but the tested browser could not confirm audio playback; both are disabled pending re-verification. Eight other entries are metadata-only: seven Kannada commercial recordings and **Blinding Lights**, for which no free audio license was verified. Unavailable entries have no playable audio URL.
+
+| Language | Browser-verified direct-play recordings | License |
+|---|---|---|
+| English | Be Thankful Song; Boykisser; Scarborough Fair; Old Nassau; Turkey in the Straw | CC BY 3.0, CC BY-SA 3.0 |
+| Hindi | Binbataye; Ektara; Aa Gai Satyagraha; Chalo Bhaiya Ekta Banaake; Dilli Mein Ude Re; Humein Cheenane Hai; Jan Satyagraha Hamara; Jan Satyagraha Pyaaro Re | CC BY-SA 3.0, CC BY-SA 4.0 |
+| Kannada | Desha Desha Nannadu | CC BY-SA 2.5 |
+
+Individual creator/performer credits, source pages, and license links are in the JSON catalog and shown on each playable card.
+
+The playable audio files use Ogg/OGA and WAV formats. Playback was tested in the integrated Chromium browser; codec support varies in other browsers, particularly for Ogg in Safari. The browser streams the source directly; the app does not fetch/read media bytes in JavaScript, so it does not require CORS permission for cross-origin playback. Seeking depends on the source host supporting byte-range requests. External files can move, become rate-limited, or be removed; playback errors appear in the player, and each playable card links to its source and license.
+
+CC BY and CC BY-SA tracks require attribution; CC BY-SA also has share-alike terms for adaptations. Credit and license links are shown on cards and stored in the JSON catalog. Verify the linked license before redistributing, adapting, or embedding a recording outside this demonstration.
 
 ## Requirements
 
-- Python 3.9 or newer stable release.
+- Python 3.9 or newer.
 - GCC available on `PATH` (`gcc --version`).
-- A modern browser.
+- A modern browser and an internet connection for direct audio.
 
-## Setup and run
-
-From this directory:
+## Run locally (PowerShell)
 
 ```powershell
-# Select an installed stable Python version (3.14 shown here).
+Set-Location 'C:\MusicPlaylistManager\music_playlist_manager'
 py -3.14 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 python app.py
 ```
 
-Open <http://127.0.0.1:5000>. If your Python version differs, replace `3.14` with the version installed on your computer. On Linux/macOS, create the environment with `python3 -m venv .venv` and activate it with `source .venv/bin/activate`.
+Open <http://127.0.0.1:5000>. Replace `3.14` with the stable Python version installed on your computer. The app serves `/api/library`, validates HTTPS audio/source/license hosts and audio formats, and compiles `main.c` to `playlist_service.exe` if the binary is absent or older than the source.
 
-The Flask app compiles `main.c` to `playlist_service.exe` (Windows) or `playlist_service` (Linux/macOS) if the binary is absent or older than the C source, then starts it in `--json` mode. Set `CC` to the compiler executable if your GCC command has another name. The original C console application remains available:
+Run the C console application separately:
 
-```sh
-gcc -std=c99 -Wall -Wextra -Wpedantic main.c -o music_playlist_manager
-./music_playlist_manager
+```powershell
+Set-Location 'C:\MusicPlaylistManager\music_playlist_manager'
+gcc -std=c99 -Wall -Wextra -Wpedantic main.c -o music_playlist_manager.exe
+.\music_playlist_manager.exe
 ```
 
-On Windows, use `-o music_playlist_manager.exe` and run `.\music_playlist_manager.exe`.
+## Architecture
+
+```text
+Browser (library JSON + direct Wikimedia audio)
+       | playlist actions: JSON over HTTP
+       v
+Flask app.py
+       | JSON Lines over stdin/stdout
+       v
+main.c --json (persistent process)
+       |
+Singly linked list + stack
+```
+
+Flask forwards add, remove, search, play, next, previous, reverse, statistics, and clear requests to C. C remains the source of truth for playlist IDs, nodes, current-song position, and operations. Browser metadata is matched to C playlist entries by title, artist, and album; JavaScript does not implement a replacement playlist data structure.
+
+The library is static JSON, so the app makes no runtime API requests to Internet Archive, Jamendo, or Commons for metadata. Flask validates the catalog at load time; the browser requests playable audio directly from the `upload.wikimedia.org` host. A source outage does not prevent the catalog page from loading.
+
+## Tests
+
+Run from the project directory:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -t . -v
+```
+
+The automated suite exercises the real C service through Flask and checks linked-list operations, stack reversal, previous/next, source/license schema, URL validation, unavailable entries, and all 24 records being addable to C. Browser checks additionally covered native controls, audio loading/playback, seeking, next/previous, end-of-track advance, library search/filters, and a 375 CSS-pixel viewport.
 
 ## Deploy to Render
 
-1. Push this project folder to your GitHub repository yourself; this project is not pushed automatically.
-2. In Render, choose **New → Web Service** and connect the repository.
-3. If this folder is inside a larger repository, set **Root Directory** to `music_playlist_manager`. If the repository root is this folder itself, leave Root Directory blank.
-4. Choose the **Python** runtime. Use these commands:
+1. Push this folder to the configured GitHub repository.
+2. In Render, create a **Python Web Service** and connect the repository. Set the root directory to `music_playlist_manager` if this project is nested.
+3. Use these commands:
 
-**Build Command**
+**Build**
 
 ```sh
 pip install -r requirements.txt && gcc -std=c99 -O2 -Wall -Wextra -Wpedantic -Wconversion -Wshadow main.c -o playlist_service
 ```
 
-**Start Command**
+**Start**
 
 ```sh
 gunicorn --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 30 app:app
 ```
 
-Render provides `PORT` at runtime. Do not hardcode a port or set `PORT` yourself. The app binds to all network interfaces. It exports the Gunicorn application as `app` and starts the C service when the web process imports the module. The single Gunicorn worker is intentional: the playlist lives in one C process's memory, and multiple workers would have separate, inconsistent playlists. Threads within that worker share the same C service safely.
+Keep one Gunicorn worker and one instance: playlist state lives in one C process's memory and is not persistent across restarts or deployments. Render supplies `PORT`; no API credentials or other application secrets are needed. A push to the connected branch triggers deployment if auto-deploy is enabled.
 
-**Environment variables**
+## Commit and push (PowerShell)
 
-| Variable | Required | Purpose |
-|---|---|---|
-| `PORT` | Supplied by Render | HTTP port Gunicorn binds to. |
-| `CC` | No | Optional C compiler command; defaults to `gcc`. |
-
-No database URL, API key, or other application secret is currently used. `.env` files, local credential files, private keys, and `secrets/` are excluded by `.gitignore`; keep real credentials in Render's environment settings and never commit them.
-
-**Deployment and persistence notes**
-
-- GCC is needed in Render's build environment. The build command compiles the service to `playlist_service`; the app only recompiles at startup if that binary is missing or older than `main.c`.
-- Playlist songs and playback state exist only in the C process's memory. They reset on deploys, restarts, crashes, or instance replacements. Render disk persistence alone would not preserve this in-memory state. A persistent database and C-side load/save logic would be needed for durable playlists.
-- Keep one instance and one Gunicorn worker. Horizontal scaling, multiple workers, and worker recycling can lose or split playlist state.
-- Gunicorn is installed on non-Windows platforms through the platform marker in `requirements.txt`; the Flask development server is only for local use.
-
-## Architecture
-
-```text
-Browser (HTML / CSS / JavaScript)
-              | JSON over HTTP
-              v
-          Flask app.py
-              | JSON Lines over stdin/stdout
-              v
-      main.c --json (persistent process)
-              |
-      Singly linked list + stack
+```powershell
+Set-Location 'C:\MusicPlaylistManager\music_playlist_manager'
+git status
+git add app.py main.c data/music_library.json templates/index.html static/js/app.js static/css/style.css tests/test_web_app.py README.md project_report.md
+git commit -m "Add licensed direct audio playback" -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
+git push origin main
 ```
-
-The C program is the source of truth for song nodes, IDs, playback pointer, search, updates, deletion, statistics, and reverse traversal. Flask validates field lengths and types, serializes one JSON object per command, and protects the persistent process with a lock. No database or third-party frontend assets are used.
-
-## Tests
-
-```sh
-python -m unittest discover -s tests -t . -v
-```
-
-The tests compile and exercise the real C service through Flask's test client. They cover list operations, reverse stack order, search, current-song navigation, validation, Unicode text, and the dashboard route.
 
 ## Project files
 
-- `main.c` - shared C linked-list implementation; console mode and JSON-lines service mode.
-- `app.py` - Flask routes, input validation, and managed C subprocess.
-- `templates/index.html` - accessible dashboard structure.
+- `main.c` - C linked-list implementation, stack reverse, console menu, and JSON-lines service.
+- `app.py` - Flask endpoints, catalog validation, and managed C subprocess.
+- `data/music_library.json` - catalog metadata, direct audio links, licenses, and attribution.
+- `templates/index.html` - dashboard and native audio controls.
 - `static/css/style.css` - responsive dark interface.
-- `static/js/app.js` - browser interactions and rendering.
+- `static/js/app.js` - library, player, and Flask API interactions.
 - `tests/test_web_app.py` - Flask-to-C integration tests.
-- `requirements.txt` - Python dependency list.
-- Render build command - installs requirements and compiles the C service.
-- `project_report.md` - academic report, algorithms, complexity, test cases, and viva Q&A.
-- `sample_output.txt` - example output from the C console mode.
-- `.gitignore` - generated artifacts and local environment exclusions.
-
-## GitHub workflow
-
-To publish this project in a GitHub repository, create an empty repository on GitHub, then run these commands from this folder (replace the URL with your own repository URL):
-
-```sh
-git init
-git add .
-git commit -m "Build C linked-list playlist manager web app"
-git branch -M main
-git remote add origin https://github.com/YOUR-USERNAME/YOUR-REPOSITORY.git
-git push -u origin main
-```
+- `project_report.md` - academic report, algorithms, testing, and viva questions.

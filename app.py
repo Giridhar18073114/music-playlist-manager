@@ -123,6 +123,11 @@ class CPlaylistService:
             raise RuntimeError(f"Unable to start the C playlist service: {error}") from error
         self.process = process
         self.response_lines = response_lines
+        logging.getLogger(__name__).info(
+            "Started C playlist service pid=%s for worker pid=%s",
+            process.pid,
+            os.getpid(),
+        )
         self.response_reader = threading.Thread(
             target=self._read_responses,
             args=(process, response_lines),
@@ -258,6 +263,10 @@ class CPlaylistService:
         if isinstance(response_line, Exception):
             raise RuntimeError(f"Reading from the C playlist service failed: {response_line}") from response_line
         if response_line is None:
+            try:
+                process.wait(timeout=0.1)
+            except subprocess.TimeoutExpired:
+                pass
             raise RuntimeError(self._process_error())
         try:
             response = json.loads(response_line)
@@ -318,21 +327,31 @@ class CPlaylistService:
                 raise RuntimeError("The C playlist service has been closed.")
             if self.owner_pid != os.getpid():
                 self._after_fork_child()
-            if self.process is None or self.process.poll() is not None:
-                if self.process is not None:
-                    logging.getLogger(__name__).warning(
-                        "%s Restarting service and restoring in-memory playlist state.",
-                        self._process_error(),
-                    )
+            state_request = payload.get("action") == "state"
+            for attempt in range(2 if state_request else 1):
+                if self.process is None or self.process.poll() is not None:
+                    if self.process is not None:
+                        logging.getLogger(__name__).warning(
+                            "%s Restarting service and restoring in-memory playlist state.",
+                            self._process_error(),
+                        )
+                        self._stop_process()
+                    self._start_and_restore()
+                try:
+                    response = self._exchange(payload)
+                except RuntimeError:
+                    process = self.process
+                    exited_during_request = process is not None and process.poll() is not None
                     self._stop_process()
-                self._start_and_restore()
-            try:
-                response = self._exchange(payload)
-            except RuntimeError:
-                self._stop_process()
-                raise
-            self._save_state(response)
-            return response
+                    if state_request and attempt == 0 and exited_during_request:
+                        logging.getLogger(__name__).warning(
+                            "C playlist service exited during a state request; restarting and retrying once."
+                        )
+                        continue
+                    raise
+                self._save_state(response)
+                return response
+            raise RuntimeError("The C playlist service could not return playlist state.")
 
     def close(self):
         with self.lock:
@@ -352,7 +371,43 @@ class CPlaylistService:
                 except subprocess.TimeoutExpired:
                     self._stop_process(timeout_seconds=3)
             if self.process is process:
+                logging.getLogger(__name__).info(
+                    "Stopping C playlist service pid=%s during worker shutdown (exit=%s)",
+                    process.pid,
+                    process.poll(),
+                )
                 self._stop_process(timeout_seconds=3)
+
+
+class WorkerPlaylistService:
+    """Create and own the C service inside the serving worker, not the Gunicorn master."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.owner_pid = os.getpid()
+        self.service = None
+
+    def _service_for_worker(self):
+        if self.owner_pid != os.getpid():
+            self.lock = threading.Lock()
+            self.owner_pid = os.getpid()
+            self.service = None
+        with self.lock:
+            if self.service is None:
+                self.service = CPlaylistService()
+            return self.service
+
+    def request(self, payload):
+        return self._service_for_worker().request(payload)
+
+    def close(self):
+        if self.owner_pid != os.getpid():
+            return
+        with self.lock:
+            service = self.service
+            self.service = None
+            if service is not None:
+                service.close()
 
 
 def _validated_text(payload, field):
@@ -488,7 +543,7 @@ def create_app(playlist_service=None):
         return error
 
     if playlist_service is None:
-        playlist_service = CPlaylistService()
+        playlist_service = WorkerPlaylistService()
         atexit.register(playlist_service.close)
     app.extensions["playlist_service"] = playlist_service
 

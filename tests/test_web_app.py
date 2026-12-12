@@ -1,9 +1,9 @@
+from concurrent.futures import ThreadPoolExecutor
 import queue
 import subprocess
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 import unittest
 from urllib.parse import urlsplit
 
@@ -75,6 +75,56 @@ class PlaylistWebTests(unittest.TestCase):
         self.assertIn(b'id="genre-filter"', page.data)
         self.assertEqual(sum(song["availability"] == "available" for song in library.json["songs"]), 14)
         self.assertEqual(sum(song["availability"] == "unavailable" for song in library.json["songs"]), 10)
+
+    def test_default_app_starts_c_service_inside_first_playlist_request(self):
+        app = create_app()
+        app.config["TESTING"] = True
+        worker_service = app.extensions["playlist_service"]
+        self.addCleanup(worker_service.close)
+
+        self.assertIsNone(worker_service.service)
+        client = app.test_client()
+        self.assertEqual(client.get("/").status_code, 200)
+        self.assertEqual(client.get("/api/library").status_code, 200)
+        self.assertIsNone(worker_service.service)
+
+        state = client.get("/api/state")
+
+        self.assertEqual(state.status_code, 200)
+        self.assertIsNotNone(worker_service.service)
+        self.assertIsNone(worker_service.service.process.poll())
+
+    def test_concurrent_first_requests_share_one_worker_service(self):
+        app = create_app()
+        app.config["TESTING"] = True
+        worker_service = app.extensions["playlist_service"]
+        self.addCleanup(worker_service.close)
+
+        def get_state(_index):
+            with app.test_client() as client:
+                return client.get("/api/state")
+
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            responses = list(executor.map(get_state, range(8)))
+
+        self.assertTrue(all(response.status_code == 200 for response in responses))
+        self.assertIsNotNone(worker_service.service)
+        self.assertIsNone(worker_service.service.process.poll())
+        self.assertEqual(
+            sum(response.json["statistics"]["count"] for response in responses),
+            0,
+        )
+
+    def test_service_shutdown_closes_stdin_and_stops_c_child_cleanly(self):
+        service, _app = self.create_isolated_service()
+        process = service.process
+
+        service.close()
+
+        self.assertEqual(process.wait(timeout=1), 0)
+        self.assertTrue(service.closed)
+        with self.assertRaisesRegex(RuntimeError, "has been closed"):
+            service.request({"action": "state"})
 
     def test_linked_list_operations_and_stack_reverse(self):
         self.assertEqual(self.add_song("First Light", "The Aster", duration=121).json["songs"][0]["id"], 1)
@@ -198,6 +248,33 @@ class PlaylistWebTests(unittest.TestCase):
         self.assertNotEqual(service.process.pid, old_pid)
         self.assertIsNone(service.process.poll())
         self.assertEqual([song["name"] for song in state["songs"]], ["EOF Song"])
+
+    def test_state_request_retries_when_service_exits_cleanly_mid_request(self):
+        service, _app = self.create_isolated_service()
+        service._stop_process()
+        service.process = subprocess.Popen(
+            [sys.executable, "-u", "-c",
+             "import sys; sys.stdin.readline(); sys.exit(0)"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            bufsize=1,
+        )
+        service.response_lines = queue.Queue()
+        service.response_reader = threading.Thread(
+            target=service._read_responses,
+            args=(service.process, service.response_lines),
+            daemon=True,
+        )
+        service.response_reader.start()
+
+        state = service.request({"action": "state"})
+
+        self.assertTrue(state["ok"])
+        self.assertEqual(state["songs"], [])
+        self.assertIsNone(service.process.poll())
 
     def test_c_process_nonzero_exit_is_recovered(self):
         service, _app = self.create_isolated_service()

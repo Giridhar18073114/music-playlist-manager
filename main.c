@@ -30,6 +30,9 @@ static int run_json_service(void);
 static int append_song_data(Song **head, int *nextSongId, int *idExhausted,
                             const char *name, const char *artist, const char *album,
                             int durationSeconds, int *assignedId);
+static int restore_song_data(Song **head, int *nextSongId, int *idExhausted,
+                             int id, const char *name, const char *artist,
+                             const char *album, int durationSeconds);
 static Song *find_song_by_id(Song *head, int id);
 static Song *unlink_song_by_id(Song **head, int id);
 static void update_song_data(Song *song, const char *name, const char *artist,
@@ -325,6 +328,45 @@ static int append_song_data(Song **head, int *nextSongId, int *idExhausted,
         ++(*nextSongId);
     }
     *assignedId = newSong->id;
+    return 1;
+}
+
+static int restore_song_data(Song **head, int *nextSongId, int *idExhausted,
+                             int id, const char *name, const char *artist,
+                             const char *album, int durationSeconds)
+{
+    Song *newSong;
+    Song **tail;
+
+    if (id < 1 || find_song_by_id(*head, id) != NULL) {
+        return 0;
+    }
+
+    newSong = (Song *)malloc(sizeof(Song));
+    if (newSong == NULL) {
+        return -1;
+    }
+
+    newSong->id = id;
+    strcpy(newSong->name, name);
+    strcpy(newSong->artist, artist);
+    strcpy(newSong->album, album);
+    newSong->durationSeconds = durationSeconds;
+    newSong->next = NULL;
+
+    tail = head;
+    while (*tail != NULL) {
+        tail = &(*tail)->next;
+    }
+    *tail = newSong;
+
+    if (id >= *nextSongId) {
+        if (id == INT_MAX) {
+            *idExhausted = 1;
+        } else {
+            *nextSongId = id + 1;
+        }
+    }
     return 1;
 }
 
@@ -917,7 +959,8 @@ static void json_write_reverse_songs(const Song *head, const Song **stack)
 
 static void json_write_response(const Song *head, const Song *currentSong,
                                 int ok, const char *message, int includeReverse,
-                                int includeMatches, const char *query)
+                                int includeMatches, const char *query,
+                                int nextSongId, int idExhausted)
 {
     int count = count_songs(head);
     const Song *song;
@@ -955,6 +998,8 @@ static void json_write_response(const Song *head, const Song *currentSong,
     }
     printf(",\"statistics\":{\"count\":%d,\"duration_seconds\":%lld}",
            count, totalDuration);
+    printf(",\"next_song_id\":%d,\"id_exhausted\":%s",
+           nextSongId, idExhausted ? "true" : "false");
 
     if (includeMatches) {
         int first = 1;
@@ -983,9 +1028,11 @@ static void json_write_response(const Song *head, const Song *currentSong,
     free(stack);
 }
 
-static void json_error_response(Song *head, Song *currentSong, const char *message)
+static void json_error_response(Song *head, Song *currentSong, const char *message,
+                                int nextSongId, int idExhausted)
 {
-    json_write_response(head, currentSong, 0, message, 0, 0, "");
+    json_write_response(head, currentSong, 0, message, 0, 0, "",
+                        nextSongId, idExhausted);
 }
 
 static int run_json_service(void)
@@ -1017,7 +1064,8 @@ static int run_json_service(void)
             while ((character = getchar()) != '\n' && character != EOF) {
                 /* Discard an oversized request line. */
             }
-            json_error_response(head, currentSong, "Request is too large.");
+            json_error_response(head, currentSong, "Request is too large.",
+                                nextSongId, idExhausted);
             fflush(stdout);
             continue;
         }
@@ -1026,12 +1074,59 @@ static int run_json_service(void)
         }
 
         if (!json_get_field(request, "action", action, sizeof(action))) {
-            json_error_response(head, currentSong, "Request must include an action.");
+            json_error_response(head, currentSong, "Request must include an action.",
+                                nextSongId, idExhausted);
             fflush(stdout);
             continue;
         }
 
-        if (strcmp(action, "state") == 0) {
+        if (strcmp(action, "restore_song") == 0) {
+            int restoredId;
+            int status;
+            if (!json_get_integer(request, "id", &restoredId) ||
+                !json_get_field(request, "name", name, sizeof(name)) ||
+                !json_get_field(request, "artist", artist, sizeof(artist)) ||
+                !json_get_field(request, "album", album, sizeof(album)) ||
+                !json_get_integer(request, "duration_seconds", &duration) ||
+                !valid_json_text(name) || !valid_json_text(artist) ||
+                !valid_json_text(album)) {
+                ok = 0;
+                strcpy(message, "Invalid song data for playlist recovery.");
+            } else {
+                status = restore_song_data(&head, &nextSongId, &idExhausted,
+                                           restoredId, name, artist, album, duration);
+                if (status == 0) {
+                    ok = 0;
+                    strcpy(message, "Invalid or duplicate song ID during playlist recovery.");
+                } else if (status < 0) {
+                    ok = 0;
+                    strcpy(message, "Unable to allocate memory during playlist recovery.");
+                } else {
+                    strcpy(message, "Restored playlist song.");
+                }
+            }
+        } else if (strcmp(action, "restore_cursor") == 0) {
+            char exhaustedText[8];
+            int restoredNextSongId;
+            if (!json_get_integer(request, "next_song_id", &restoredNextSongId) ||
+                !json_get_field(request, "id_exhausted", exhaustedText,
+                                sizeof(exhaustedText)) ||
+                (strcmp(exhaustedText, "true") != 0 &&
+                 strcmp(exhaustedText, "false") != 0)) {
+                ok = 0;
+                strcpy(message, "Invalid playlist ID state during recovery.");
+            } else if ((strcmp(exhaustedText, "true") == 0 &&
+                        restoredNextSongId != INT_MAX) ||
+                       restoredNextSongId < nextSongId ||
+                       (idExhausted && strcmp(exhaustedText, "false") == 0)) {
+                ok = 0;
+                strcpy(message, "Inconsistent playlist ID state during recovery.");
+            } else {
+                nextSongId = restoredNextSongId;
+                idExhausted = strcmp(exhaustedText, "true") == 0;
+                strcpy(message, "Restored playlist ID state.");
+            }
+        } else if (strcmp(action, "state") == 0) {
             strcpy(message, "Playlist loaded.");
         } else if (strcmp(action, "add") == 0) {
             int assignedId;
@@ -1146,7 +1241,8 @@ static int run_json_service(void)
         }
 
         json_write_response(head, currentSong, ok, message,
-                            includeReverse, includeMatches, query);
+                            includeReverse, includeMatches, query,
+                            nextSongId, idExhausted);
         fflush(stdout);
     }
 

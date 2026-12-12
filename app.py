@@ -1,5 +1,6 @@
 import atexit
 import json
+import logging
 import os
 import queue
 import shutil
@@ -44,7 +45,7 @@ SUPPORTED_LICENSE_URLS = {
 
 
 class CPlaylistService:
-    """Owns one persistent C process and serializes its JSON-lines requests."""
+    """Owns a restartable C process and serializes its JSON-lines requests."""
 
     def __init__(self, project_root=PROJECT_ROOT, response_timeout_seconds=5):
         self.project_root = Path(project_root)
@@ -55,8 +56,19 @@ class CPlaylistService:
         self.process = None
         self.response_timeout_seconds = response_timeout_seconds
         self.response_lines = queue.Queue()
+        self.state_snapshot = {
+            "songs": [],
+            "current_song_id": None,
+            "next_song_id": 1,
+            "id_exhausted": False,
+        }
+        self.owner_pid = os.getpid()
+        self.closed = False
         self._build_service()
-        self._start_service()
+        with self.lock:
+            self._start_and_restore()
+        if hasattr(os, "register_at_fork"):
+            os.register_at_fork(after_in_child=self._after_fork_child)
 
     def _build_service(self):
         if self.binary.exists() and self.binary.stat().st_mtime_ns >= self.source.stat().st_mtime_ns:
@@ -95,44 +107,92 @@ class CPlaylistService:
             raise RuntimeError(f"Unable to compile the C playlist service:\n{details}")
 
     def _start_service(self):
+        response_lines = queue.Queue()
         try:
-            self.process = subprocess.Popen(
+            process = subprocess.Popen(
                 [str(self.binary), "--json"],
                 cwd=self.project_root,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=None,
+                stderr=subprocess.PIPE,
                 text=True,
                 encoding="utf-8",
                 bufsize=1,
             )
         except OSError as error:
             raise RuntimeError(f"Unable to start the C playlist service: {error}") from error
-        self.response_reader = threading.Thread(target=self._read_responses, daemon=True)
+        self.process = process
+        self.response_lines = response_lines
+        self.response_reader = threading.Thread(
+            target=self._read_responses,
+            args=(process, response_lines),
+            daemon=True,
+        )
         self.response_reader.start()
+        self.stderr_reader = threading.Thread(
+            target=self._read_stderr,
+            args=(process,),
+            daemon=True,
+        )
+        self.stderr_reader.start()
 
-    def _read_responses(self):
-        process = self.process
-        if process is None or process.stdout is None:
+    @staticmethod
+    def _read_responses(process, response_lines):
+        if process.stdout is None:
             return
         try:
             for response_line in process.stdout:
-                self.response_lines.put(response_line)
+                response_lines.put(response_line)
         except (OSError, UnicodeError, ValueError) as error:
-            self.response_lines.put(error)
+            response_lines.put(error)
         finally:
-            self.response_lines.put(None)
+            response_lines.put(None)
+
+    @staticmethod
+    def _read_stderr(process):
+        if process.stderr is None:
+            return
+        logger = logging.getLogger(__name__)
+        try:
+            for line in process.stderr:
+                logger.warning("C playlist service: %s", line.rstrip())
+        except (OSError, UnicodeError, ValueError) as error:
+            logger.warning("Unable to read C playlist service stderr: %s", error)
+
+    def _after_fork_child(self):
+        process = self.process
+        if process is not None:
+            for stream in (process.stdin, process.stdout, process.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except (OSError, ValueError):
+                        pass
+        self.lock = threading.Lock()
+        self.response_lines = queue.Queue()
+        self.process = None
+        self.owner_pid = os.getpid()
+        self.closed = False
 
     def _stop_process(self, timeout_seconds=1):
         process = self.process
-        if process is None or process.poll() is not None:
+        if process is None:
             return
-        process.terminate()
-        try:
-            process.wait(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(timeout=timeout_seconds)
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=timeout_seconds)
+        for stream in (process.stdin, process.stdout, process.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except (OSError, ValueError):
+                    pass
+        if self.process is process:
+            self.process = None
 
     def _process_error(self):
         if self.process is None:
@@ -142,55 +202,157 @@ class CPlaylistService:
             return "The C playlist service did not return a response."
         return f"The C playlist service exited with code {return_code}."
 
+    def _start_and_restore(self):
+        if self.closed:
+            raise RuntimeError("The C playlist service has been closed.")
+        self._start_service()
+        try:
+            for song in self.state_snapshot["songs"]:
+                response = self._exchange(
+                    {
+                        "action": "restore_song",
+                        **song,
+                    }
+                )
+                if not response["ok"]:
+                    raise RuntimeError(response.get("message", "Unable to restore a playlist song."))
+
+            response = self._exchange(
+                {
+                    "action": "restore_cursor",
+                    "next_song_id": self.state_snapshot["next_song_id"],
+                    "id_exhausted": self.state_snapshot["id_exhausted"],
+                }
+            )
+            if not response["ok"]:
+                raise RuntimeError(response.get("message", "Unable to restore playlist ID state."))
+
+            current_song_id = self.state_snapshot["current_song_id"]
+            if current_song_id is not None:
+                response = self._exchange({"action": "play", "id": current_song_id})
+                if not response["ok"]:
+                    raise RuntimeError(response.get("message", "Unable to restore current song."))
+        except RuntimeError:
+            self._stop_process()
+            raise
+
+    def _exchange(self, payload):
+        process = self.process
+        if process is None or process.poll() is not None:
+            raise RuntimeError(self._process_error())
+        try:
+            process.stdin.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n")
+            process.stdin.flush()
+        except (OSError, UnicodeError, ValueError) as error:
+            raise RuntimeError(f"Communication with the C playlist service failed: {error}") from error
+
+        try:
+            response_line = self.response_lines.get(timeout=self.response_timeout_seconds)
+        except queue.Empty as error:
+            self._stop_process()
+            raise RuntimeError(
+                f"The C playlist service timed out after "
+                f"{self.response_timeout_seconds:g} seconds."
+            ) from error
+
+        if isinstance(response_line, Exception):
+            raise RuntimeError(f"Reading from the C playlist service failed: {response_line}") from response_line
+        if response_line is None:
+            raise RuntimeError(self._process_error())
+        try:
+            response = json.loads(response_line)
+        except json.JSONDecodeError as error:
+            self._stop_process()
+            raise RuntimeError("The C playlist service returned invalid JSON.") from error
+        if (
+            not isinstance(response, dict)
+            or not isinstance(response.get("ok"), bool)
+            or not isinstance(response.get("songs"), list)
+            or isinstance(response.get("next_song_id"), bool)
+            or not isinstance(response.get("next_song_id"), int)
+            or response["next_song_id"] < 1
+            or not isinstance(response.get("id_exhausted"), bool)
+            or (
+                response.get("current_song_id") is not None
+                and (
+                    isinstance(response.get("current_song_id"), bool)
+                    or not isinstance(response.get("current_song_id"), int)
+                )
+            )
+            or any(
+                not isinstance(song, dict)
+                or isinstance(song.get("id"), bool)
+                or not isinstance(song.get("id"), int)
+                or not isinstance(song.get("name"), str)
+                or not isinstance(song.get("artist"), str)
+                or not isinstance(song.get("album"), str)
+                or isinstance(song.get("duration_seconds"), bool)
+                or not isinstance(song.get("duration_seconds"), int)
+                for song in response.get("songs", [])
+            )
+        ):
+            self._stop_process()
+            raise RuntimeError("The C playlist service returned an unexpected response.")
+        return response
+
+    def _save_state(self, response):
+        self.state_snapshot = {
+            "songs": [
+                {
+                    "id": song["id"],
+                    "name": song["name"],
+                    "artist": song["artist"],
+                    "album": song["album"],
+                    "duration_seconds": song["duration_seconds"],
+                }
+                for song in response["songs"]
+            ],
+            "current_song_id": response.get("current_song_id"),
+            "next_song_id": response["next_song_id"],
+            "id_exhausted": response["id_exhausted"],
+        }
+
     def request(self, payload):
-        encoded_request = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         with self.lock:
+            if self.closed:
+                raise RuntimeError("The C playlist service has been closed.")
+            if self.owner_pid != os.getpid():
+                self._after_fork_child()
             if self.process is None or self.process.poll() is not None:
-                raise RuntimeError(self._process_error())
+                if self.process is not None:
+                    logging.getLogger(__name__).warning(
+                        "%s Restarting service and restoring in-memory playlist state.",
+                        self._process_error(),
+                    )
+                    self._stop_process()
+                self._start_and_restore()
             try:
-                self.process.stdin.write(encoded_request + "\n")
-                self.process.stdin.flush()
-            except (OSError, UnicodeError) as error:
-                raise RuntimeError(f"Communication with the C playlist service failed: {error}") from error
-
-            try:
-                response_line = self.response_lines.get(timeout=self.response_timeout_seconds)
-            except queue.Empty as error:
+                response = self._exchange(payload)
+            except RuntimeError:
                 self._stop_process()
-                raise RuntimeError(
-                    f"The C playlist service timed out after "
-                    f"{self.response_timeout_seconds:g} seconds."
-                ) from error
-
-            if isinstance(response_line, Exception):
-                raise RuntimeError(f"Reading from the C playlist service failed: {response_line}") from response_line
-            if response_line is None:
-                raise RuntimeError(self._process_error())
-            try:
-                response = json.loads(response_line)
-            except json.JSONDecodeError as error:
-                raise RuntimeError("The C playlist service returned invalid JSON.") from error
-            if not isinstance(response, dict) or not isinstance(response.get("ok"), bool):
-                raise RuntimeError("The C playlist service returned an unexpected response.")
+                raise
+            self._save_state(response)
             return response
 
     def close(self):
         with self.lock:
             process = self.process
             if process is None:
+                self.closed = True
                 return
+            self.closed = True
             try:
-                process.stdin.close()
-            except OSError:
-                self._stop_process(timeout_seconds=3)
+                if process.stdin:
+                    process.stdin.close()
+            except (OSError, ValueError):
+                pass
             if process.poll() is None:
                 try:
                     process.wait(timeout=3)
                 except subprocess.TimeoutExpired:
                     self._stop_process(timeout_seconds=3)
-            if process.stdout:
-                process.stdout.close()
-            self.process = None
+            if self.process is process:
+                self._stop_process(timeout_seconds=3)
 
 
 def _validated_text(payload, field):

@@ -3,6 +3,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 from urllib.parse import urlsplit
 
@@ -35,6 +36,23 @@ class PlaylistWebTests(unittest.TestCase):
             album=album,
             duration_seconds=duration,
         )
+
+    def create_isolated_service(self, response_timeout_seconds=5):
+        service = CPlaylistService(response_timeout_seconds=response_timeout_seconds)
+        app = create_app(service)
+        app.config["TESTING"] = True
+        self.addCleanup(service.close)
+        return service, app
+
+    @staticmethod
+    def exit_service(service, graceful=False):
+        process = service.process
+        if graceful:
+            process.stdin.close()
+        else:
+            process.terminate()
+        return_code = process.wait(timeout=3)
+        return process.pid, return_code
 
     def test_dashboard_and_state_route(self):
         page = self.client.get("/")
@@ -118,10 +136,8 @@ class PlaylistWebTests(unittest.TestCase):
         self.assertEqual(unknown_action.status_code, 400)
 
     def test_unresponsive_c_service_times_out_with_json_error(self):
-        service = CPlaylistService.__new__(CPlaylistService)
-        service.lock = threading.Lock()
-        service.response_timeout_seconds = 0.1
-        service.response_lines = queue.Queue()
+        service, app = self.create_isolated_service(response_timeout_seconds=0.1)
+        service._stop_process()
         service.process = subprocess.Popen(
             [
                 sys.executable,
@@ -135,17 +151,195 @@ class PlaylistWebTests(unittest.TestCase):
             encoding="utf-8",
             bufsize=1,
         )
-        service.response_reader = threading.Thread(target=service._read_responses, daemon=True)
+        service.response_lines = queue.Queue()
+        service.response_reader = threading.Thread(
+            target=service._read_responses,
+            args=(service.process, service.response_lines),
+            daemon=True,
+        )
         service.response_reader.start()
-        self.addCleanup(service.close)
+        service.stderr_reader = threading.Thread(
+            target=service._read_stderr,
+            args=(service.process,),
+            daemon=True,
+        )
+        service.stderr_reader.start()
 
         started = time.monotonic()
-        response = create_app(service).test_client().get("/api/state")
+        response = app.test_client().get("/api/state")
 
         self.assertLess(time.monotonic() - started, 3)
         self.assertEqual(response.status_code, 503)
         self.assertFalse(response.json["ok"])
         self.assertIn("timed out", response.json["message"])
+
+    def test_c_process_unexpected_exit_is_detected_and_restarted(self):
+        service, _app = self.create_isolated_service()
+        service.request({"action": "add", "name": "First", "artist": "Artist",
+                         "album": "Album", "duration_seconds": 90})
+        old_pid, exit_code = self.exit_service(service)
+        self.assertNotEqual(exit_code, 0)
+
+        state = service.request({"action": "state"})
+
+        self.assertNotEqual(service.process.pid, old_pid)
+        self.assertIsNone(service.process.poll())
+        self.assertEqual([song["name"] for song in state["songs"]], ["First"])
+
+    def test_c_process_exit_code_zero_is_recovered_after_stdin_eof(self):
+        service, _app = self.create_isolated_service()
+        service.request({"action": "add", "name": "EOF Song", "artist": "Artist",
+                         "album": "Album", "duration_seconds": 91})
+        old_pid, exit_code = self.exit_service(service, graceful=True)
+        self.assertEqual(exit_code, 0)
+
+        state = service.request({"action": "state"})
+
+        self.assertNotEqual(service.process.pid, old_pid)
+        self.assertIsNone(service.process.poll())
+        self.assertEqual([song["name"] for song in state["songs"]], ["EOF Song"])
+
+    def test_c_process_nonzero_exit_is_recovered(self):
+        service, _app = self.create_isolated_service()
+        service.request({"action": "add", "name": "Restart Song", "artist": "Artist",
+                         "album": "Album", "duration_seconds": 92})
+        old_pid, exit_code = self.exit_service(service)
+        self.assertNotEqual(exit_code, 0)
+
+        state = service.request({"action": "state"})
+
+        self.assertNotEqual(service.process.pid, old_pid)
+        self.assertEqual(state["songs"][0]["id"], 1)
+        self.assertEqual(state["songs"][0]["name"], "Restart Song")
+
+    def test_c_process_restarts_successfully_and_accepts_mutation(self):
+        service, _app = self.create_isolated_service()
+        service.request({"action": "add", "name": "Existing", "artist": "Artist",
+                         "album": "Album", "duration_seconds": 93})
+        old_pid, _exit_code = self.exit_service(service)
+
+        added = service.request({"action": "add", "name": "New", "artist": "Artist",
+                                 "album": "Album", "duration_seconds": 94})
+
+        self.assertNotEqual(service.process.pid, old_pid)
+        self.assertTrue(added["ok"])
+        self.assertEqual([song["name"] for song in added["songs"]], ["Existing", "New"])
+
+    def test_multiple_sequential_playlist_requests_keep_one_live_process(self):
+        service, _app = self.create_isolated_service()
+        pid = service.process.pid
+        first = service.request({"action": "add", "name": "One", "artist": "Artist",
+                                 "album": "Album", "duration_seconds": 10})
+        second = service.request({"action": "add", "name": "Two", "artist": "Artist",
+                                  "album": "Album", "duration_seconds": 20})
+        played = service.request({"action": "play", "id": first["songs"][0]["id"]})
+        next_song = service.request({"action": "next"})
+        previous_song = service.request({"action": "previous"})
+        reverse = service.request({"action": "reverse"})
+        state = service.request({"action": "state"})
+
+        self.assertEqual(service.process.pid, pid)
+        self.assertIsNone(service.process.poll())
+        self.assertEqual(second["statistics"]["count"], 2)
+        self.assertEqual(played["current_song_id"], 1)
+        self.assertEqual(next_song["current_song_id"], 2)
+        self.assertEqual(previous_song["current_song_id"], 1)
+        self.assertEqual([song["id"] for song in reverse["reverse_songs"]], [2, 1])
+        self.assertEqual([song["id"] for song in state["songs"]], [1, 2])
+
+    def test_concurrent_requests_are_serialized_without_response_mixups(self):
+        service, app = self.create_isolated_service()
+
+        def add_song(index):
+            with app.test_client() as client:
+                return client.post(
+                    "/api/action",
+                    json={
+                        "action": "add",
+                        "name": f"Concurrent {index}",
+                        "artist": "Artist",
+                        "album": "Album",
+                        "duration_seconds": index + 1,
+                    },
+                )
+
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            responses = list(executor.map(add_song, range(8)))
+
+        self.assertTrue(all(response.status_code == 200 for response in responses))
+        state = service.request({"action": "state"})
+        self.assertEqual(state["statistics"]["count"], 8)
+        self.assertEqual(sorted(song["id"] for song in state["songs"]), list(range(1, 9)))
+
+    def test_playlist_operations_continue_after_process_restart(self):
+        service, _app = self.create_isolated_service()
+        client = create_app(service).test_client()
+        for name in ("One", "Two", "Three"):
+            self.assertEqual(
+                client.post(
+                    "/api/action",
+                    json={"action": "add", "name": name, "artist": "Artist",
+                          "album": "Album", "duration_seconds": 100},
+                ).status_code,
+                200,
+            )
+        client.post("/api/action", json={"action": "play", "id": 2})
+        client.post("/api/action", json={"action": "delete", "id": 3})
+        old_pid, exit_code = self.exit_service(service, graceful=True)
+        self.assertEqual(exit_code, 0)
+
+        restarted_state = client.get("/api/state")
+        added = client.post(
+            "/api/action",
+            json={"action": "add", "name": "Four", "artist": "Artist",
+                  "album": "Album", "duration_seconds": 100},
+        )
+        removed = client.post("/api/action", json={"action": "delete", "id": 1})
+        next_song = client.post("/api/action", json={"action": "next"})
+        previous_song = client.post("/api/action", json={"action": "previous"})
+        reverse = client.post("/api/action", json={"action": "reverse"})
+        display = client.get("/api/state")
+
+        self.assertEqual(restarted_state.status_code, 200)
+        self.assertNotEqual(service.process.pid, old_pid)
+        self.assertEqual([song["id"] for song in restarted_state.json["songs"]], [1, 2])
+        self.assertEqual(added.json["songs"][-1]["id"], 4)
+        self.assertTrue(removed.json["ok"])
+        self.assertEqual(next_song.json["current_song_id"], 4)
+        self.assertEqual(previous_song.json["current_song_id"], 2)
+        self.assertEqual([song["id"] for song in reverse.json["reverse_songs"]], [4, 2])
+        self.assertEqual([song["id"] for song in display.json["songs"]], [2, 4])
+        self.assertIsNone(service.process.poll())
+
+    def test_service_restarts_after_a_communication_timeout(self):
+        service, _app = self.create_isolated_service(response_timeout_seconds=0.1)
+        service.request({"action": "add", "name": "Kept", "artist": "Artist",
+                         "album": "Album", "duration_seconds": 95})
+        service._stop_process()
+        service.process = subprocess.Popen(
+            [sys.executable, "-u", "-c",
+             "import sys, time; sys.stdin.readline(); time.sleep(30)"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            bufsize=1,
+        )
+        service.response_lines = queue.Queue()
+        service.response_reader = threading.Thread(
+            target=service._read_responses,
+            args=(service.process, service.response_lines),
+            daemon=True,
+        )
+        service.response_reader.start()
+
+        with self.assertRaisesRegex(RuntimeError, "timed out"):
+            service.request({"action": "state"})
+        state = service.request({"action": "state"})
+
+        self.assertEqual([song["name"] for song in state["songs"]], ["Kept"])
+        self.assertIsNone(service.process.poll())
 
     def test_api_http_errors_return_json(self):
         wrong_method = self.client.get("/api/action")

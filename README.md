@@ -56,13 +56,23 @@ python app.py
 
 Open <http://127.0.0.1:5000>. Replace `3.14` with the stable Python version installed on your computer. The app serves `/api/library`, validates HTTPS audio/source/license hosts and audio formats, and compiles `main.c` to `playlist_service.exe` if the binary is absent or older than the source.
 
-Run the C console application separately:
+### Standalone local C MP3 player (Windows)
+
+The standalone C console scans a `songs\` folder beside its executable (the build command below places the executable in the project directory). Put only MP3 files you are authorized to play in `music_playlist_manager\songs\`. The program checks that each file exists and can be decoded before adding it to the singly linked list; unsupported, missing, or corrupted files are reported and skipped. It does not fetch or search for music.
+
+The `miniaudio.h` dependency is included beside `main.c`. If you need to obtain it again, use the official [miniaudio repository](https://github.com/mackron/miniaudio); no MP3 codec or extra Windows audio library is needed.
+
+Build and run the console player from the project directory:
 
 ```powershell
 Set-Location 'C:\MusicPlaylistManager\music_playlist_manager'
 gcc -std=c99 -Wall -Wextra -Wpedantic main.c -o music_playlist_manager.exe
 .\music_playlist_manager.exe
 ```
+
+The console scans the folder at startup. Its menu can rescan, list, search, remove a song from the in-memory playlist, play by ID, pause, resume, move next/previous, display reverse order, show statistics, and clear the playlist. Next-song navigation wraps through the list; playback advances automatically when a track ends. Removing an entry does not delete the MP3 file, so a rescan can add it again.
+
+**Scope note:** this local miniaudio player is the C console program. The existing Flask browser dashboard described above is unchanged and retains its separate browser-based audio behavior.
 
 ## Architecture
 

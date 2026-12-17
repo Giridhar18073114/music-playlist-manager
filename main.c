@@ -5,8 +5,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#include <conio.h>
+#include <windows.h>
+#define MINIAUDIO_IMPLEMENTATION
+#include "miniaudio.h"
+#endif
+
 #define TEXT_LENGTH 100
 #define INPUT_LENGTH 256
+#define FILE_PATH_LENGTH 260
 
 typedef struct Song {
     int id;
@@ -14,9 +22,28 @@ typedef struct Song {
     char artist[TEXT_LENGTH];
     char album[TEXT_LENGTH];
     int durationSeconds;
+    char filePath[FILE_PATH_LENGTH];
     struct Song *next;
 } Song;
 
+#ifdef _WIN32
+typedef struct AudioPlayer {
+    ma_engine engine;
+    ma_sound *sound;
+    ma_uint64 pausedCursor;
+    Song **playlistHead;
+    Song **currentSong;
+    int engineReady;
+    int paused;
+} AudioPlayer;
+
+static AudioPlayer *activeAudioPlayer;
+#endif
+
+static int count_songs(const Song *head);
+static int run_console(void);
+static int run_json_service(void);
+#ifdef _WIN32
 static void print_header(const char *title);
 static int read_line(const char *prompt, char *buffer, size_t bufferSize);
 static int read_integer(const char *prompt, long minimum, long maximum, int *value);
@@ -24,9 +51,12 @@ static int read_text(const char *prompt, char *text, size_t textSize);
 static char *trim_whitespace(char *text);
 static void print_duration(long long totalSeconds);
 static void print_song(const Song *song);
-static int count_songs(const Song *head);
-static int run_console(void);
-static int run_json_service(void);
+static void service_audio_player(AudioPlayer *player);
+static int scan_local_songs(Song **head, Song **currentSong, int *nextSongId,
+                            int *idExhausted, AudioPlayer *player);
+static void stop_audio(AudioPlayer *player);
+static int start_audio(AudioPlayer *player, const Song *song);
+#endif
 static int append_song_data(Song **head, int *nextSongId, int *idExhausted,
                             const char *name, const char *artist, const char *album,
                             int durationSeconds, int *assignedId);
@@ -38,17 +68,21 @@ static Song *unlink_song_by_id(Song **head, int id);
 static void update_song_data(Song *song, const char *name, const char *artist,
                              const char *album, int durationSeconds);
 static int clear_song_nodes(Song **head, Song **currentSong);
-static void add_song(Song **head, int *nextSongId, int *idExhausted);
+#ifdef _WIN32
+static void play_song(Song **head, Song **currentSong, AudioPlayer *player);
+static void play_next_song(Song **head, Song **currentSong, AudioPlayer *player);
+static void play_previous_track(Song **head, Song **currentSong, AudioPlayer *player);
+static void delete_song(Song **head, Song **currentSong, AudioPlayer *player);
+static void clear_console_playlist(Song **head, Song **currentSong,
+                                   AudioPlayer *player);
 static void display_playlist(const Song *head);
-static void play_song(Song *head, Song **currentSong);
-static void play_next_song(Song *head, Song **currentSong);
 static void play_previous_song(Song *head, Song **currentSong);
 static void search_songs(const Song *head);
-static void delete_song(Song **head, Song **currentSong);
-static void update_song(Song *head);
 static void display_reverse(const Song *head);
-static void display_statistics(const Song *head, const Song *currentSong);
-static int clear_playlist(Song **head, Song **currentSong);
+static void display_statistics(const Song *head, const Song *currentSong,
+                               const AudioPlayer *player);
+#endif
+static void play_previous_song(Song *head, Song **currentSong);
 static int contains_case_insensitive(const char *text, const char *query);
 
 int main(int argc, char *argv[])
@@ -65,66 +99,140 @@ int main(int argc, char *argv[])
 
 static int run_console(void)
 {
+#ifndef _WIN32
+    fprintf(stderr, "The local MP3 console player requires Windows.\n");
+    return 1;
+#else
     Song *head = NULL;
     Song *currentSong = NULL;
+    AudioPlayer player = {0};
     int nextSongId = 1;
     int idExhausted = 0;
     int choice;
+    ma_result audioResult;
+
+    player.playlistHead = &head;
+    player.currentSong = &currentSong;
+    activeAudioPlayer = &player;
+
+    audioResult = ma_engine_init(NULL, &player.engine);
+    if (audioResult == MA_SUCCESS) {
+        player.engineReady = 1;
+    } else {
+        printf("Audio device unavailable: %s\n",
+               ma_result_description(audioResult));
+    }
+
+    (void)scan_local_songs(&head, &currentSong, &nextSongId,
+                           &idExhausted, &player);
 
     for (;;) {
         print_header("MUSIC PLAYLIST MANAGER");
-        printf("  1. Add Song\n");
+        if (player.sound != NULL && currentSong != NULL) {
+            printf("Currently playing: %s%s\n",
+                   currentSong->name, player.paused ? " [paused]" : "");
+        } else {
+            printf("Currently playing: None\n");
+        }
+        printf("  1. Scan / Refresh Songs Folder\n");
         printf("  2. Display Playlist\n");
         printf("  3. Play Song\n");
-        printf("  4. Play Next Song\n");
-        printf("  5. Search Song\n");
-        printf("  6. Delete Song\n");
-        printf("  7. Update Song\n");
-        printf("  8. Display Playlist in Reverse\n");
-        printf("  9. Playlist Statistics\n");
-        printf(" 10. Clear Playlist\n");
-        printf(" 11. Exit\n");
+        printf("  4. Pause\n");
+        printf("  5. Resume\n");
+        printf("  6. Play Next Song\n");
+        printf("  7. Play Previous Song\n");
+        printf("  8. Search Song\n");
+        printf("  9. Remove Song from List (file remains)\n");
+        printf(" 10. Display Playlist in Reverse\n");
+        printf(" 11. Playlist Statistics\n");
+        printf(" 12. Clear Playlist\n");
+        printf(" 13. Exit\n");
         printf("------------------------------------------------------------\n");
 
-        if (!read_integer("Enter your choice: ", 1, 11, &choice)) {
+        if (!read_integer("Enter your choice: ", 1, 13, &choice)) {
             break;
         }
 
         switch (choice) {
         case 1:
-            add_song(&head, &nextSongId, &idExhausted);
+            (void)scan_local_songs(&head, &currentSong, &nextSongId,
+                                   &idExhausted, &player);
             break;
         case 2:
+            (void)scan_local_songs(&head, &currentSong, &nextSongId,
+                                   &idExhausted, &player);
             display_playlist(head);
             break;
         case 3:
-            play_song(head, &currentSong);
+            (void)scan_local_songs(&head, &currentSong, &nextSongId,
+                                   &idExhausted, &player);
+            play_song(&head, &currentSong, &player);
             break;
         case 4:
-            play_next_song(head, &currentSong);
+            if (player.sound != NULL && !player.paused) {
+                if (ma_sound_get_cursor_in_pcm_frames(player.sound,
+                                                       &player.pausedCursor) ==
+                    MA_SUCCESS &&
+                    ma_sound_stop(player.sound) == MA_SUCCESS) {
+                    player.paused = 1;
+                    printf("Playback paused.\n");
+                } else {
+                    printf("Unable to pause the current song.\n");
+                }
+            } else {
+                printf("No song is currently playing.\n");
+            }
             break;
         case 5:
-            search_songs(head);
+            if (player.sound != NULL && player.paused) {
+                if (ma_sound_seek_to_pcm_frame(player.sound,
+                                                player.pausedCursor) ==
+                        MA_SUCCESS &&
+                    ma_sound_start(player.sound) == MA_SUCCESS) {
+                    player.paused = 0;
+                    printf("Playback resumed.\n");
+                } else {
+                    printf("Unable to resume the current song.\n");
+                }
+            } else {
+                printf("No paused song is available to resume.\n");
+            }
             break;
         case 6:
-            delete_song(&head, &currentSong);
+            (void)scan_local_songs(&head, &currentSong, &nextSongId,
+                                   &idExhausted, &player);
+            play_next_song(&head, &currentSong, &player);
             break;
         case 7:
-            update_song(head);
+            (void)scan_local_songs(&head, &currentSong, &nextSongId,
+                                   &idExhausted, &player);
+            play_previous_track(&head, &currentSong, &player);
             break;
         case 8:
-            display_reverse(head);
+            (void)scan_local_songs(&head, &currentSong, &nextSongId,
+                                   &idExhausted, &player);
+            search_songs(head);
             break;
         case 9:
-            display_statistics(head, currentSong);
+            (void)scan_local_songs(&head, &currentSong, &nextSongId,
+                                   &idExhausted, &player);
+            delete_song(&head, &currentSong, &player);
             break;
         case 10:
-            clear_playlist(&head, &currentSong);
+            (void)scan_local_songs(&head, &currentSong, &nextSongId,
+                                   &idExhausted, &player);
+            display_reverse(head);
             break;
         case 11:
-            clear_playlist(&head, &currentSong);
-            printf("\nPlaylist memory released. Goodbye!\n");
-            return 0;
+            (void)scan_local_songs(&head, &currentSong, &nextSongId,
+                                   &idExhausted, &player);
+            display_statistics(head, currentSong, &player);
+            break;
+        case 12:
+            clear_console_playlist(&head, &currentSong, &player);
+            break;
+        case 13:
+            goto shutdown;
         default:
             /* read_integer validates the menu range before this point. */
             break;
@@ -139,11 +247,19 @@ static int run_console(void)
         }
     }
 
-    clear_playlist(&head, &currentSong);
-    printf("\nInput ended. Playlist memory released. Goodbye!\n");
+shutdown:
+    stop_audio(&player);
+    clear_song_nodes(&head, &currentSong);
+    if (player.engineReady) {
+        ma_engine_uninit(&player.engine);
+    }
+    activeAudioPlayer = NULL;
+    printf("\nPlaylist memory released. Goodbye!\n");
     return 0;
+#endif
 }
 
+#ifdef _WIN32
 static void print_header(const char *title)
 {
     printf("\n============================================================\n");
@@ -156,6 +272,58 @@ static int read_line(const char *prompt, char *buffer, size_t bufferSize)
 {
     size_t length;
     int character;
+
+    DWORD consoleMode;
+    if (GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &consoleMode)) {
+        int tooLong = 0;
+
+        printf("%s", prompt);
+        fflush(stdout);
+        length = 0;
+        for (;;) {
+            while (!_kbhit()) {
+                service_audio_player(activeAudioPlayer);
+                Sleep(20);
+            }
+
+            character = _getch();
+            if (character == '\r') {
+                putchar('\n');
+                if (tooLong) {
+                    printf("Input is too long. Please try again.\n");
+                    return -1;
+                }
+                buffer[length] = '\0';
+                return 1;
+            }
+            if (character == '\b') {
+                if (length > 0) {
+                    --length;
+                    fputs("\b \b", stdout);
+                }
+                continue;
+            }
+            if (character == 0 || character == 0xE0) {
+                (void)_getch();
+                continue;
+            }
+            if (character == 3) {
+                putchar('\n');
+                return 0;
+            }
+            if (character < 32) {
+                continue;
+            }
+            if (length + 1 >= bufferSize) {
+                tooLong = 1;
+                continue;
+            }
+            if (!tooLong) {
+                buffer[length++] = (char)character;
+                putchar(character);
+            }
+        }
+    }
 
     printf("%s", prompt);
     if (fgets(buffer, (int)bufferSize, stdin) == NULL) {
@@ -275,11 +443,20 @@ static void print_duration(long long totalSeconds)
 
 static void print_song(const Song *song)
 {
+    if (song->filePath[0] != '\0') {
+        printf("  ID: %d | Song: %s | File: %s | Duration: ",
+               song->id, song->name, song->filePath);
+        print_duration(song->durationSeconds);
+        printf("\n");
+        return;
+    }
+
     printf("  ID: %d | Song: %s | Artist: %s | Album: %s | Duration: ",
            song->id, song->name, song->artist, song->album);
     print_duration(song->durationSeconds);
     printf("\n");
 }
+#endif
 
 static int count_songs(const Song *head)
 {
@@ -314,6 +491,7 @@ static int append_song_data(Song **head, int *nextSongId, int *idExhausted,
     strcpy(newSong->artist, artist);
     strcpy(newSong->album, album);
     newSong->durationSeconds = durationSeconds;
+    newSong->filePath[0] = '\0';
     newSong->next = NULL;
 
     tail = head;
@@ -352,6 +530,7 @@ static int restore_song_data(Song **head, int *nextSongId, int *idExhausted,
     strcpy(newSong->artist, artist);
     strcpy(newSong->album, album);
     newSong->durationSeconds = durationSeconds;
+    newSong->filePath[0] = '\0';
     newSong->next = NULL;
 
     tail = head;
@@ -395,6 +574,349 @@ static Song *unlink_song_by_id(Song **head, int id)
     return song;
 }
 
+#ifdef _WIN32
+static int validate_mp3_file(const char *filePath, int *durationSeconds,
+                             const char **errorText)
+{
+    ma_decoder decoder;
+    ma_decoder_config config =
+        ma_decoder_config_init(ma_format_f32, 2, 44100);
+    ma_result result;
+    ma_uint64 framesRead = 0;
+    ma_uint64 totalFrames = 0;
+    float sample[2];
+
+    result = ma_decoder_init_file(filePath, &config, &decoder);
+    if (result != MA_SUCCESS) {
+        *errorText = ma_result_description(result);
+        return 0;
+    }
+
+    result = ma_decoder_read_pcm_frames(&decoder, sample, 1, &framesRead);
+    if (result != MA_SUCCESS || framesRead == 0) {
+        *errorText = "the file contains no decodable MP3 audio";
+        ma_decoder_uninit(&decoder);
+        return 0;
+    }
+
+    result = ma_decoder_get_length_in_pcm_frames(&decoder, &totalFrames);
+    if (result != MA_SUCCESS || totalFrames == 0 ||
+        decoder.outputSampleRate == 0) {
+        *errorText = "the MP3 duration could not be read";
+        ma_decoder_uninit(&decoder);
+        return 0;
+    }
+
+    if (totalFrames / decoder.outputSampleRate > INT_MAX) {
+        *durationSeconds = INT_MAX;
+    } else {
+        *durationSeconds =
+            (int)(totalFrames / decoder.outputSampleRate);
+    }
+    ma_decoder_uninit(&decoder);
+    return 1;
+}
+
+static int equals_case_insensitive(const char *left, const char *right)
+{
+    while (*left != '\0' && *right != '\0' &&
+           tolower((unsigned char)*left) == tolower((unsigned char)*right)) {
+        ++left;
+        ++right;
+    }
+    return *left == '\0' && *right == '\0';
+}
+
+static int is_mp3_filename(const char *fileName)
+{
+    const char *extension = strrchr(fileName, '.');
+    return extension != NULL && equals_case_insensitive(extension, ".mp3");
+}
+
+static Song *find_song_by_path(Song *head, const char *filePath)
+{
+    while (head != NULL &&
+           !equals_case_insensitive(head->filePath, filePath)) {
+        head = head->next;
+    }
+    return head;
+}
+
+static int get_songs_directory(char *directory, size_t directorySize)
+{
+    char executablePath[FILE_PATH_LENGTH];
+    char *separator;
+    DWORD pathLength = GetModuleFileNameA(NULL, executablePath,
+                                          (DWORD)sizeof(executablePath));
+    int written;
+
+    if (pathLength == 0 || pathLength >= (DWORD)sizeof(executablePath)) {
+        return 0;
+    }
+    separator = strrchr(executablePath, '\\');
+    if (separator == NULL) {
+        separator = strrchr(executablePath, '/');
+    }
+    if (separator == NULL) {
+        return 0;
+    }
+    *separator = '\0';
+    written = snprintf(directory, directorySize, "%s\\songs", executablePath);
+    return written >= 0 && (size_t)written < directorySize;
+}
+
+static void stop_audio(AudioPlayer *player)
+{
+    if (player->sound != NULL) {
+        (void)ma_sound_stop(player->sound);
+        ma_sound_uninit(player->sound);
+        free(player->sound);
+        player->sound = NULL;
+    }
+    player->paused = 0;
+}
+
+static int start_audio(AudioPlayer *player, const Song *song)
+{
+    DWORD attributes;
+    ma_sound *newSound;
+    ma_result result;
+
+    attributes = GetFileAttributesA(song->filePath);
+    if (attributes == INVALID_FILE_ATTRIBUTES ||
+        (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        printf("Error: MP3 file is missing or unavailable: %s\n",
+               song->filePath);
+        return -1;
+    }
+
+    if (!player->engineReady) {
+        printf("Cannot play the song because no audio device is available.\n");
+        return 0;
+    }
+
+    newSound = (ma_sound *)malloc(sizeof(*newSound));
+    if (newSound == NULL) {
+        printf("Unable to allocate memory for audio playback.\n");
+        return 0;
+    }
+
+    result = ma_sound_init_from_file(&player->engine, song->filePath,
+                                    MA_SOUND_FLAG_STREAM, NULL, NULL, newSound);
+    if (result != MA_SUCCESS) {
+        printf("Error: cannot decode '%s': %s\n",
+               song->filePath, ma_result_description(result));
+        free(newSound);
+        return -1;
+    }
+
+    result = ma_sound_start(newSound);
+    if (result != MA_SUCCESS) {
+        printf("Error: cannot start '%s': %s\n",
+               song->filePath, ma_result_description(result));
+        ma_sound_uninit(newSound);
+        free(newSound);
+        return 0;
+    }
+
+    stop_audio(player);
+    player->sound = newSound;
+    player->paused = 0;
+    return 1;
+}
+
+static void remove_unavailable_song(Song **head, Song **currentSong,
+                                    AudioPlayer *player, Song *song)
+{
+    Song *removed = unlink_song_by_id(head, song->id);
+    int wasCurrent;
+
+    if (removed == NULL) {
+        return;
+    }
+    wasCurrent = *currentSong == removed;
+    if (wasCurrent) {
+        stop_audio(player);
+        *currentSong = removed->next != NULL ? removed->next : *head;
+    }
+    free(removed);
+}
+
+static int scan_local_songs(Song **head, Song **currentSong, int *nextSongId,
+                            int *idExhausted, AudioPlayer *player)
+{
+    WIN32_FIND_DATAA findData;
+    HANDLE searchHandle;
+    DWORD folderAttributes;
+    DWORD scanError;
+    char songsDirectory[FILE_PATH_LENGTH];
+    char searchPattern[FILE_PATH_LENGTH];
+    char currentPath[FILE_PATH_LENGTH] = "";
+    int foundCount = 0;
+
+    if (!get_songs_directory(songsDirectory, sizeof(songsDirectory))) {
+        printf("Error: cannot determine the program folder to scan for songs.\n");
+        return 0;
+    }
+    if (*currentSong != NULL && (*currentSong)->filePath[0] != '\0') {
+        strcpy(currentPath, (*currentSong)->filePath);
+    }
+
+    (void)clear_song_nodes(head, currentSong);
+    *nextSongId = 1;
+    *idExhausted = 0;
+
+    folderAttributes = GetFileAttributesA(songsDirectory);
+    if (folderAttributes == INVALID_FILE_ATTRIBUTES ||
+        (folderAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        printf("Error: the local songs folder is unavailable: %s\\\n",
+               songsDirectory);
+        if (player->sound != NULL) {
+            stop_audio(player);
+        }
+        return 0;
+    }
+
+    if (snprintf(searchPattern, sizeof(searchPattern), "%s\\*",
+                 songsDirectory) >= (int)sizeof(searchPattern)) {
+        printf("Error: the local songs folder path is too long.\n");
+        return 0;
+    }
+    searchHandle = FindFirstFileA(searchPattern, &findData);
+    if (searchHandle == INVALID_HANDLE_VALUE) {
+        printf("Error: cannot scan %s\\ (Windows error %lu).\n",
+               songsDirectory, (unsigned long)GetLastError());
+        if (player->sound != NULL) {
+            stop_audio(player);
+        }
+        return 0;
+    }
+
+    do {
+        char filePath[FILE_PATH_LENGTH];
+        char songName[TEXT_LENGTH];
+        const char *extension;
+        const char *validationError = NULL;
+        size_t nameLength;
+        int durationSeconds;
+        int assignedId;
+        int status;
+        Song *addedSong;
+
+        if ((findData.dwFileAttributes &
+             (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
+            !is_mp3_filename(findData.cFileName)) {
+            continue;
+        }
+
+        if (snprintf(filePath, sizeof(filePath), "%s\\%s",
+                     songsDirectory,
+                     findData.cFileName) >= (int)sizeof(filePath)) {
+            printf("Skipping an MP3 whose path is too long: %s\n",
+                   findData.cFileName);
+            continue;
+        }
+
+        extension = strrchr(findData.cFileName, '.');
+        if (extension == NULL || extension == findData.cFileName) {
+            continue;
+        }
+        nameLength = (size_t)(extension - findData.cFileName);
+        if (nameLength == 0 || nameLength >= sizeof(songName)) {
+            printf("Skipping an MP3 whose filename is too long: %s\n",
+                   findData.cFileName);
+            continue;
+        }
+        memcpy(songName, findData.cFileName, nameLength);
+        songName[nameLength] = '\0';
+
+        if (!validate_mp3_file(filePath, &durationSeconds, &validationError)) {
+            printf("Skipping unavailable or corrupted MP3 '%s': %s\n",
+                   filePath, validationError);
+            continue;
+        }
+
+        status = append_song_data(head, nextSongId, idExhausted,
+                                  songName, "", "", durationSeconds, &assignedId);
+        if (status <= 0) {
+            printf("%s\n", status == 0
+                               ? "No more playlist IDs are available."
+                               : "Unable to allocate memory for the playlist.");
+            break;
+        }
+        addedSong = find_song_by_id(*head, assignedId);
+        strcpy(addedSong->filePath, filePath);
+        ++foundCount;
+    } while (FindNextFileA(searchHandle, &findData));
+
+    scanError = GetLastError();
+    FindClose(searchHandle);
+    if (scanError != ERROR_NO_MORE_FILES) {
+        printf("Error while scanning %s\\ (Windows error %lu).\n",
+               songsDirectory, (unsigned long)scanError);
+    }
+
+    if (currentPath[0] != '\0') {
+        *currentSong = find_song_by_path(*head, currentPath);
+        if (*currentSong == NULL && player->sound != NULL) {
+            stop_audio(player);
+            printf("Stopped playback because the current MP3 is no longer available.\n");
+        }
+    }
+
+    if (foundCount == 0) {
+        printf("No valid MP3 files were found in %s\\.\n", songsDirectory);
+    } else {
+        printf("Loaded %d verified MP3 file(s) from %s\\.\n",
+               foundCount, songsDirectory);
+    }
+    return foundCount;
+}
+
+static void service_audio_player(AudioPlayer *player)
+{
+    Song *candidate;
+    int remaining;
+
+    if (player == NULL || player->sound == NULL || player->paused ||
+        player->currentSong == NULL || player->playlistHead == NULL ||
+        *player->currentSong == NULL || !ma_sound_at_end(player->sound)) {
+        return;
+    }
+
+    printf("\nTrack finished. Moving to the next available song.\n");
+    candidate = (*player->currentSong)->next != NULL
+                    ? (*player->currentSong)->next
+                    : *player->playlistHead;
+    remaining = count_songs(*player->playlistHead);
+    stop_audio(player);
+
+    while (candidate != NULL && remaining-- > 0) {
+        Song *nextCandidate = candidate->next != NULL
+                                  ? candidate->next
+                                  : *player->playlistHead;
+        int status = start_audio(player, candidate);
+        if (status > 0) {
+            *player->currentSong = candidate;
+            printf("Now playing: %s\n", candidate->name);
+            return;
+        }
+        if (status == 0) {
+            *player->currentSong = NULL;
+            printf("Unable to continue playback because audio is unavailable.\n");
+            return;
+        }
+        remove_unavailable_song(player->playlistHead, player->currentSong,
+                                player, candidate);
+        candidate = nextCandidate == candidate ? *player->playlistHead
+                                                : nextCandidate;
+    }
+
+    *player->currentSong = NULL;
+    printf("No playable songs remain in the playlist.\n");
+}
+#endif
+
 static void update_song_data(Song *song, const char *name, const char *artist,
                              const char *album, int durationSeconds)
 {
@@ -404,39 +926,7 @@ static void update_song_data(Song *song, const char *name, const char *artist,
     song->durationSeconds = durationSeconds;
 }
 
-static void add_song(Song **head, int *nextSongId, int *idExhausted)
-{
-    char name[TEXT_LENGTH];
-    char artist[TEXT_LENGTH];
-    char album[TEXT_LENGTH];
-    int duration;
-    int assignedId;
-    int status;
-
-    print_header("ADD A SONG");
-    if (*idExhausted) {
-        printf("No more song IDs are available.\n");
-        return;
-    }
-
-    if (!read_text("Song name: ", name, sizeof(name)) ||
-        !read_text("Artist name: ", artist, sizeof(artist)) ||
-        !read_text("Album name: ", album, sizeof(album)) ||
-        !read_integer("Duration in seconds (1 or more): ", 1, INT_MAX, &duration)) {
-        return;
-    }
-
-    status = append_song_data(head, nextSongId, idExhausted, name, artist,
-                              album, duration, &assignedId);
-    if (status == 0) {
-        printf("No more song IDs are available.\n");
-    } else if (status < 0) {
-        printf("Unable to allocate memory for a new song.\n");
-    } else {
-        printf("Song added successfully with ID %d.\n", assignedId);
-    }
-}
-
+#ifdef _WIN32
 static void display_playlist(const Song *head)
 {
     const Song *current = head;
@@ -444,7 +934,7 @@ static void display_playlist(const Song *head)
 
     print_header("YOUR PLAYLIST");
     if (head == NULL) {
-        printf("The playlist is empty. Add a song to get started.\n");
+        printf("No valid MP3 files are available in songs\\.\n");
         printf("Total songs: 0\n");
         return;
     }
@@ -457,13 +947,14 @@ static void display_playlist(const Song *head)
     printf("Total songs: %d\n", count);
 }
 
-static void play_song(Song *head, Song **currentSong)
+static void play_song(Song **head, Song **currentSong, AudioPlayer *player)
 {
     int requestedId;
+    int status;
     Song *song;
 
     print_header("PLAY A SONG");
-    if (head == NULL) {
+    if (*head == NULL) {
         printf("The playlist is empty. There is nothing to play.\n");
         return;
     }
@@ -471,36 +962,92 @@ static void play_song(Song *head, Song **currentSong)
         return;
     }
 
-    song = find_song_by_id(head, requestedId);
+    song = find_song_by_id(*head, requestedId);
     if (song == NULL) {
         printf("No song found with ID %d.\n", requestedId);
         return;
     }
 
-    *currentSong = song;
-    printf("Now playing:\n");
-    print_song(song);
+    status = start_audio(player, song);
+    if (status > 0) {
+        *currentSong = song;
+        printf("Now playing:\n");
+        print_song(song);
+    } else if (status < 0) {
+        remove_unavailable_song(head, currentSong, player, song);
+    }
 }
 
-static void play_next_song(Song *head, Song **currentSong)
+static void play_next_song(Song **head, Song **currentSong, AudioPlayer *player)
 {
+    Song *candidate;
+    int remaining;
+
     print_header("PLAY NEXT SONG");
-    if (head == NULL) {
+    if (*head == NULL) {
         printf("The playlist is empty. There is nothing to play.\n");
         return;
     }
 
-    if (*currentSong == NULL) {
-        *currentSong = head;
-    } else if ((*currentSong)->next != NULL) {
-        *currentSong = (*currentSong)->next;
-    } else {
-        *currentSong = head;
+    candidate = *currentSong == NULL || (*currentSong)->next == NULL
+                    ? *head
+                    : (*currentSong)->next;
+    remaining = count_songs(*head);
+    while (candidate != NULL && remaining-- > 0) {
+        Song *nextCandidate = candidate->next != NULL
+                                  ? candidate->next
+                                  : *head;
+        int status = start_audio(player, candidate);
+        if (status > 0) {
+            *currentSong = candidate;
+            printf("Now playing:\n");
+            print_song(candidate);
+            return;
+        }
+        if (status == 0) {
+            return;
+        }
+        remove_unavailable_song(head, currentSong, player, candidate);
+        candidate = nextCandidate == candidate ? *head : nextCandidate;
     }
 
-    printf("Now playing:\n");
-    print_song(*currentSong);
+    *currentSong = NULL;
+    printf("No playable songs remain in the playlist.\n");
 }
+
+static void play_previous_track(Song **head, Song **currentSong,
+                                AudioPlayer *player)
+{
+    int remaining = count_songs(*head);
+
+    print_header("PLAY PREVIOUS SONG");
+    if (*head == NULL) {
+        printf("The playlist is empty. There is nothing to play.\n");
+        return;
+    }
+
+    while (remaining-- > 0 && *head != NULL) {
+        Song *candidate;
+        int status;
+
+        play_previous_song(*head, currentSong);
+        candidate = *currentSong;
+        status = start_audio(player, candidate);
+        if (status > 0) {
+            printf("Now playing:\n");
+            print_song(candidate);
+            return;
+        }
+        if (status == 0) {
+            return;
+        }
+        remove_unavailable_song(head, currentSong, player, candidate);
+    }
+
+    *currentSong = NULL;
+    printf("No playable songs remain in the playlist.\n");
+}
+#endif
 
 static void play_previous_song(Song *head, Song **currentSong)
 {
@@ -551,6 +1098,7 @@ static int contains_case_insensitive(const char *text, const char *query)
     return queryLength == 0;
 }
 
+#ifdef _WIN32
 static void search_songs(const Song *head)
 {
     char query[TEXT_LENGTH];
@@ -583,7 +1131,7 @@ static void search_songs(const Song *head)
     }
 }
 
-static void delete_song(Song **head, Song **currentSong)
+static void delete_song(Song **head, Song **currentSong, AudioPlayer *player)
 {
     int requestedId;
     Song *song;
@@ -604,48 +1152,15 @@ static void delete_song(Song **head, Song **currentSong)
     }
 
     if (*currentSong == song) {
+        stop_audio(player);
         *currentSong = song->next != NULL ? song->next : *head;
     }
     printf("Deleted song: %s (ID %d).\n", song->name, song->id);
     free(song);
 }
+#endif
 
-static void update_song(Song *head)
-{
-    int requestedId;
-    int duration;
-    Song *song;
-    char name[TEXT_LENGTH];
-    char artist[TEXT_LENGTH];
-    char album[TEXT_LENGTH];
-
-    print_header("UPDATE SONG DETAILS");
-    if (head == NULL) {
-        printf("The playlist is empty. There is nothing to update.\n");
-        return;
-    }
-    if (!read_integer("Enter the song ID to update: ", 1, INT_MAX, &requestedId)) {
-        return;
-    }
-    song = find_song_by_id(head, requestedId);
-    if (song == NULL) {
-        printf("No song found with ID %d.\n", requestedId);
-        return;
-    }
-
-    printf("Enter the new details for song ID %d.\n", requestedId);
-    if (!read_text("New song name: ", name, sizeof(name)) ||
-        !read_text("New artist name: ", artist, sizeof(artist)) ||
-        !read_text("New album name: ", album, sizeof(album)) ||
-        !read_integer("New duration in seconds (1 or more): ",
-                      1, INT_MAX, &duration)) {
-        return;
-    }
-
-    update_song_data(song, name, artist, album, duration);
-    printf("Song ID %d updated successfully.\n", requestedId);
-}
-
+#ifdef _WIN32
 static void display_reverse(const Song *head)
 {
     int count = count_songs(head);
@@ -681,7 +1196,8 @@ static void display_reverse(const Song *head)
     free(stack);
 }
 
-static void display_statistics(const Song *head, const Song *currentSong)
+static void display_statistics(const Song *head, const Song *currentSong,
+                               const AudioPlayer *player)
 {
     const Song *song = head;
     long long totalDuration = 0;
@@ -698,13 +1214,18 @@ static void display_statistics(const Song *head, const Song *currentSong)
     printf("Total playlist duration: ");
     print_duration(totalDuration);
     printf("\n");
-    if (currentSong == NULL) {
+    if (player->sound != NULL && currentSong != NULL) {
+        printf("Currently playing: %s (ID %d)%s\n",
+               currentSong->name, currentSong->id,
+               player->paused ? " [paused]" : "");
+    } else if (currentSong == NULL) {
         printf("Currently playing: None\n");
     } else {
-        printf("Currently playing: %s - %s (ID %d)\n",
-               currentSong->name, currentSong->artist, currentSong->id);
+        printf("Selected song: %s (ID %d), not playing\n",
+               currentSong->name, currentSong->id);
     }
 }
+#endif
 
 static int clear_song_nodes(Song **head, Song **currentSong)
 {
@@ -720,16 +1241,19 @@ static int clear_song_nodes(Song **head, Song **currentSong)
     return removedCount;
 }
 
-static int clear_playlist(Song **head, Song **currentSong)
+#ifdef _WIN32
+static void clear_console_playlist(Song **head, Song **currentSong,
+                                   AudioPlayer *player)
 {
+    stop_audio(player);
     int removedCount = clear_song_nodes(head, currentSong);
     if (removedCount > 0) {
         printf("Playlist cleared. Removed %d song(s).\n", removedCount);
     } else {
         printf("The playlist is already empty.\n");
     }
-    return removedCount;
 }
+#endif
 
 #define JSON_LINE_SIZE 4096
 
